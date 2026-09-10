@@ -86,7 +86,7 @@ export class AdminCategoriesService {
     async createCategory(categoryData: Record<string, any>, audit?: { actor: AuditActor; reason: string }) {
         const reason = audit ? requireAuditReason(audit.reason) : 'Category created via admin';
         if (audit && !requireAuditReason(audit.reason)) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)' };
+            return { success: false, message: 'A note is required (min 3 characters)' };
         }
 
         const payload = pickCategoryWriteFields(categoryData);
@@ -123,7 +123,7 @@ export class AdminCategoriesService {
     ) {
         const reason = audit ? requireAuditReason(audit.reason) : 'Category updated via admin';
         if (audit && !requireAuditReason(audit.reason)) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)' };
+            return { success: false, message: 'A note is required (min 3 characters)' };
         }
 
         const { data: existing } = await supabase
@@ -164,7 +164,7 @@ export class AdminCategoriesService {
     async deleteCategory(id: string, audit?: { actor: AuditActor; reason: string }) {
         const reason = audit ? requireAuditReason(audit.reason) : null;
         if (audit && !reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)' };
+            return { success: false, message: 'A note is required (min 3 characters)' };
         }
 
         const { data: existing } = await supabase

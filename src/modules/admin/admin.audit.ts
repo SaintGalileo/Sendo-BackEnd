@@ -52,7 +52,7 @@ export function requireCudAudit(
         return {
             ok: false,
             status: 400,
-            message: `A reason / change note is required (min ${AUDIT_REASON_MIN_LENGTH} characters)`,
+            message: `A note is required (min ${AUDIT_REASON_MIN_LENGTH} characters)`,
         };
     }
     return { ok: true, actor, reason };
@@ -78,7 +78,7 @@ function computeChanges(before: unknown, after: unknown): Record<string, { from:
 export async function writeAuditLog(input: WriteAuditInput) {
     const reason = requireAuditReason(input.reason);
     if (!reason) {
-        return { success: false as const, message: 'A reason / change note is required (min 3 characters)' };
+        return { success: false as const, message: 'A note is required (min 3 characters)' };
     }
     if (!input.actor?.id) {
         return { success: false as const, message: 'Audit actor is required' };

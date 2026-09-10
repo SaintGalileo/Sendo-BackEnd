@@ -59,7 +59,7 @@ export class AdminStoreEmployeesService {
     async create(body: Record<string, any>, audit: { actor: AuditActor; reason: string }) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         const merchantId = body.merchant_id || body.store_id;
         if (!merchantId) return { success: false, message: 'Store is required', data: null };
@@ -99,7 +99,7 @@ export class AdminStoreEmployeesService {
     async update(id: string, updates: Record<string, any>, audit: { actor: AuditActor; reason: string }) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
 
         const { data: existing, error: getErr } = await supabase
@@ -157,7 +157,7 @@ export class AdminStoreEmployeesService {
     async delete(id: string, audit: { actor: AuditActor; reason: string }) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
 
         const { data: existing, error: getErr } = await supabase

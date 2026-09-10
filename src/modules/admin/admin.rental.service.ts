@@ -215,7 +215,7 @@ export class AdminRentalService {
         const { writeAuditLog, requireAuditReason, sanitizeForAudit } = await import('./admin.audit');
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         const list = await this.getKvList('rental_providers');
         const idx = list.findIndex((r) => String(r.id) === String(id));
@@ -252,7 +252,7 @@ export class AdminRentalService {
         const { writeAuditLog, requireAuditReason, sanitizeForAudit } = await import('./admin.audit');
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         const list = await this.getKvList('rental_providers');
         const before = list.find((r) => String(r.id) === String(id));
@@ -287,7 +287,7 @@ export class AdminRentalService {
         const { writeAuditLog, requireAuditReason, sanitizeForAudit } = await import('./admin.audit');
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         const list = await this.getKvList('rental_vehicles');
         const idx = list.findIndex((r) => String(r.id) === String(id));
@@ -333,7 +333,7 @@ export class AdminRentalService {
         const { writeAuditLog, requireAuditReason, sanitizeForAudit } = await import('./admin.audit');
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         const list = await this.getKvList('rental_vehicles');
         const before = list.find((r) => String(r.id) === String(id));
