@@ -9,7 +9,55 @@ dotenv.config();
 const app = express();
 const paymentsController = new PaymentsController();
 
-app.use(cors());
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Basic security headers
+app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+});
+
+const allowedOrigins = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+app.use(
+    cors({
+        origin: (origin, callback) => {
+            // Mobile apps / curl / server-to-server have no Origin header
+            if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+                return callback(null, true);
+            }
+            return callback(new Error('Not allowed by CORS'));
+        },
+        credentials: true,
+    })
+);
+
+// Lightweight rate limiter for auth endpoints (OTP / login brute-force protection)
+const authBuckets = new Map<string, { count: number; resetAt: number }>();
+app.use('/api/auth', (req, res, next) => {
+    const ip = req.ip || 'unknown';
+    const now = Date.now();
+    const bucket = authBuckets.get(ip);
+    if (!bucket || now > bucket.resetAt) {
+        authBuckets.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+        return next();
+    }
+    bucket.count += 1;
+    if (bucket.count > 60) {
+        return res.status(429).json({
+            success: false,
+            message: 'Too many authentication requests. Please try again later.',
+        });
+    }
+    return next();
+});
+
 app.use(express.json({ limit: '12mb' }));
 app.use(express.urlencoded({ extended: true, limit: '12mb' }));
 

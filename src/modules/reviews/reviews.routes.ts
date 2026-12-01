@@ -19,7 +19,7 @@ export const reviewRoutes = Router();
 reviewRoutes.post('/', authMiddleware, roleMiddleware(['consumer']), reviewsController.createReview);
 
 export const storeReviewRoutes = Router({ mergeParams: true });
-storeReviewRoutes.get('/', reviewsController.getStoreReviews);
+storeReviewRoutes.get('/', authMiddleware, reviewsController.getStoreReviews);
 
 export const courierReviewRoutes = Router({ mergeParams: true });
-courierReviewRoutes.get('/', reviewsController.getCourierReviews);
+courierReviewRoutes.get('/', authMiddleware, reviewsController.getCourierReviews);

@@ -20,9 +20,15 @@ router.post('/go-online', courierController.goOnline);
 router.post('/go-offline', courierController.goOffline);
 router.get('/status', courierController.getStatus);
 
-// Earnings
+// Earnings & Payouts
 router.get('/earnings', courierController.getEarnings);
 router.get('/earnings/history', courierController.getEarningsHistory);
+router.get('/banks', courierController.getBanks);
+router.post('/payout-account/resolve', courierController.resolvePayoutAccount);
+router.put('/payout-account', courierController.savePayoutAccount);
+router.post('/withdraw/initiate', courierController.initiateWithdrawal);
+router.post('/withdraw/confirm', courierController.confirmWithdrawal);
+router.get('/withdrawals', courierController.getWithdrawals);
 
 // Delivery Jobs
 router.get('/orders/available', courierController.getAvailableOrders);

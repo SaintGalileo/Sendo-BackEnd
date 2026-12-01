@@ -500,7 +500,199 @@ export class AdminTransactionsService {
     }
 
     async getCourierWithdrawals(filters: PaginationFilters) {
+        const { from, to, page, limit } = buildPagination(filters.page, filters.limit);
+
+        let query = supabase
+            .from('courier_withdrawal_requests')
+            .select('*', { count: 'exact' })
+            .order('created_at', { ascending: false })
+            .range(from, to);
+
+        query = applyDateRange(query, filters.dateFrom, filters.dateTo);
+        if (filters.status && filters.status !== 'all') {
+            query = query.eq('status', filters.status.toLowerCase());
+        }
+
+        const res = await query;
+        if (!res.error) {
+            const rawRows = res.data || [];
+            const userIds = Array.from(new Set(rawRows.map((r: any) => r.user_id).filter(Boolean)));
+            const userMap: Record<string, any> = {};
+            if (userIds.length > 0) {
+                const { data: usersData } = await supabase
+                    .from('users')
+                    .select('id, first_name, last_name, phone, email')
+                    .in('id', userIds);
+                for (const u of usersData || []) {
+                    userMap[u.id] = u;
+                }
+            }
+
+            const enriched = rawRows.map((r: any) => {
+                const u = r.user_id ? userMap[r.user_id] : null;
+                const fullName = u
+                    ? [u.first_name, u.last_name].filter(Boolean).join(' ').trim()
+                    : '';
+                return {
+                    ...r,
+                    name: fullName || r.account_name || 'Courier',
+                    courier_name: fullName || r.account_name || 'Courier',
+                    phone: u?.phone || r.phone || '—',
+                    email: u?.email || null,
+                };
+            });
+
+            const total = res.count || 0;
+            return {
+                success: true as const,
+                data: enriched,
+                pagination: { page, limit, total, totalPages: Math.ceil(total / limit) || 0 },
+            };
+        }
+
         return queryWithdrawTable('courier', filters);
+    }
+
+    async updateCourierWithdrawalStatus(id: string, status: string, reason?: string | null) {
+        const normalized = String(status || '').trim().toLowerCase();
+        if (!['approved', 'paid', 'rejected', 'denied', 'pending'].includes(normalized)) {
+            return { success: false, message: 'Invalid withdrawal status', data: null };
+        }
+        const finalStatus = normalized === 'denied' ? 'rejected' : normalized;
+
+        const { data: existing, error: findErr } = await supabase
+            .from('courier_withdrawal_requests')
+            .select('*')
+            .eq('id', id)
+            .maybeSingle();
+
+        if (findErr || !existing) {
+            return { success: false, message: findErr?.message || 'Courier withdrawal request not found', data: null };
+        }
+
+        const wasAlreadyPaid = ['approved', 'paid'].includes(String(existing.status || '').toLowerCase());
+        const isApproving = ['approved', 'paid'].includes(finalStatus);
+
+        if (isApproving && !wasAlreadyPaid && existing.courier_id) {
+            const [{ data: earnRows }, { data: paidRows }] = await Promise.all([
+                supabase.from('courier_earnings').select('amount').eq('courier_id', existing.courier_id),
+                supabase
+                    .from('courier_withdrawal_requests')
+                    .select('amount')
+                    .eq('courier_id', existing.courier_id)
+                    .in('status', ['approved', 'paid']),
+            ]);
+            const totalEarned = (earnRows || []).reduce((s, r: any) => s + Number(r.amount || 0), 0);
+            const totalWithdrawn = (paidRows || []).reduce((s, r: any) => s + Number(r.amount || 0), 0);
+            const available = Math.max(0, totalEarned - totalWithdrawn);
+            const reqAmount = Number(existing.amount || 0);
+            if (available < reqAmount) {
+                return {
+                    success: false,
+                    message: `Insufficient courier balance (available: ₦${available.toLocaleString()}, requested: ₦${reqAmount.toLocaleString()})`,
+                    data: null,
+                };
+            }
+        }
+
+        const updates: Record<string, unknown> = {
+            status: finalStatus,
+            updated_at: new Date().toISOString(),
+        };
+        if (reason && reason.trim()) {
+            updates.rejection_reason = reason.trim();
+        }
+
+        let { data, error } = await supabase
+            .from('courier_withdrawal_requests')
+            .update(updates)
+            .eq('id', id)
+            .select('*')
+            .single();
+
+        if (error && (error as any).code === 'PGRST204') {
+            const retry = await supabase
+                .from('courier_withdrawal_requests')
+                .update({ status: finalStatus })
+                .eq('id', id)
+                .select('*')
+                .single();
+            data = retry.data;
+            error = retry.error;
+        }
+
+        if (error) {
+            return { success: false, message: error.message, data: null };
+        }
+
+        if (isApproving && !wasAlreadyPaid) {
+            await this.notifyCourierWithdrawalApproved(data).catch((err) => {
+                console.warn('[updateCourierWithdrawalStatus] Notification warning:', err?.message || err);
+            });
+        }
+
+        return {
+            success: true,
+            message: `Courier withdrawal request marked as ${finalStatus}`,
+            data,
+        };
+    }
+
+    private async notifyCourierWithdrawalApproved(withdrawal: any): Promise<void> {
+        const amountNum = Number(withdrawal.amount || 0);
+        const formattedAmount = `₦${amountNum.toLocaleString('en-NG', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+        })}`;
+        const bankName = withdrawal.bank_name || 'your bank account';
+        const accountNumber = withdrawal.account_number || '';
+        const accountName = withdrawal.account_name || '';
+
+        if (withdrawal.courier_id) {
+            const notificationsService = new NotificationsService();
+            await notificationsService.sendPushNotificationToCourier(
+                withdrawal.courier_id,
+                'Payout Approved & Sent',
+                `Your withdrawal of ${formattedAmount} to ${bankName}${accountNumber ? ` (${accountNumber})` : ''} has been processed.`,
+                {
+                    type: 'withdrawal_approved',
+                    withdrawalId: withdrawal.id,
+                    amount: amountNum,
+                }
+            );
+        }
+
+        if (withdrawal.user_id) {
+            const { data: user } = await supabase
+                .from('users')
+                .select('email, first_name')
+                .eq('id', withdrawal.user_id)
+                .maybeSingle();
+
+            if (user?.email) {
+                const emailService = new EmailService();
+                const greetingName = user.first_name?.trim() || accountName || 'Rider';
+                const dateStr = new Date().toLocaleDateString('en-NG', {
+                    year: 'numeric',
+                    month: 'short',
+                    day: 'numeric',
+                });
+                await emailService.sendEmail(
+                    user.email,
+                    `Payout Processed — ${formattedAmount} Sent`,
+                    `<p>Hello ${greetingName},</p>
+                     <p>Your courier withdrawal request has been approved and processed.</p>
+                     <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px;">
+                       <tr><td style="padding: 8px 0; color: #64748B;">Amount</td><td style="padding: 8px 0; text-align: right; font-weight: 700; color: #0F172A;">${formattedAmount}</td></tr>
+                       <tr><td style="padding: 8px 0; color: #64748B;">Bank</td><td style="padding: 8px 0; text-align: right; color: #0F172A;">${bankName}</td></tr>
+                       <tr><td style="padding: 8px 0; color: #64748B;">Account Number</td><td style="padding: 8px 0; text-align: right; color: #0F172A;">${accountNumber || '—'}</td></tr>
+                       <tr><td style="padding: 8px 0; color: #64748B;">Account Name</td><td style="padding: 8px 0; text-align: right; color: #0F172A;">${accountName || '—'}</td></tr>
+                       <tr><td style="padding: 8px 0; color: #64748B;">Date</td><td style="padding: 8px 0; text-align: right; color: #0F172A;">${dateStr}</td></tr>
+                     </table>
+                     <p style="color: #64748B; font-size: 13px;">Your courier earnings balance has been updated accordingly.</p>`
+                );
+            }
+        }
     }
 
     async getStoreDisbursements(filters: PaginationFilters) {

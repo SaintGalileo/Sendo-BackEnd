@@ -141,6 +141,7 @@ router.post('/transactions/account', transactionsCtrl.createAccountTransaction);
 router.get('/transactions/store/withdrawals', transactionsCtrl.getStoreWithdrawals);
 router.put('/transactions/store/withdrawals/:id/status', transactionsCtrl.updateStoreWithdrawalStatus);
 router.get('/transactions/courier/withdrawals', transactionsCtrl.getCourierWithdrawals);
+router.put('/transactions/courier/withdrawals/:id/status', transactionsCtrl.updateCourierWithdrawalStatus);
 router.get('/transactions/store-disbursements', transactionsCtrl.getStoreDisbursements);
 router.get('/transactions/courier-disbursements', transactionsCtrl.getCourierDisbursements);
 router.get('/transactions/courier/earnings', transactionsCtrl.getCourierEarnings);

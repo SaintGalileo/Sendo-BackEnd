@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { supabase } from '../../config/supabase';
 import { OrderStatus } from '../../common/constants/orderStatus';
 import { SocketService } from '../notifications/socket.service';
@@ -723,7 +724,7 @@ export class CourierService {
         };
     }
 
-    // --- Earnings ---
+    // --- Earnings & Payouts ---
     async getEarnings(userId: string) {
         const profile = await this.getProfile(userId);
 
@@ -734,8 +735,24 @@ export class CourierService {
 
         if (error) throw new Error(error.message);
 
-        const totalEarned = data.reduce((sum, earn) => sum + earn.amount, 0);
-        return { totalEarned, currentBalance: totalEarned }; // Assuming no payouts modeled yet
+        const totalEarned = (data || []).reduce((sum, earn) => sum + Number(earn.amount || 0), 0);
+
+        let totalWithdrawn = 0;
+        try {
+            const { data: withdrawals, error: wErr } = await supabase
+                .from('courier_withdrawal_requests')
+                .select('amount, status')
+                .eq('courier_id', profile.id)
+                .in('status', ['approved', 'paid']);
+            if (!wErr && Array.isArray(withdrawals)) {
+                totalWithdrawn = withdrawals.reduce((sum, w) => sum + Number(w.amount || 0), 0);
+            }
+        } catch {
+            // Table may not exist yet before migration
+        }
+
+        const currentBalance = Math.max(0, Number((totalEarned - totalWithdrawn).toFixed(2)));
+        return { totalEarned, totalWithdrawn, currentBalance };
     }
 
     async getEarningsHistory(userId: string, pagination: any) {
@@ -753,6 +770,191 @@ export class CourierService {
 
         if (error) throw new Error(error.message);
         return { data: data || [], totalCount: count || 0 };
+    }
+
+    async savePayoutAccount(
+        userId: string,
+        details: { accountNumber: string; bankCode: string; bankName: string; accountName: string }
+    ) {
+        const profile = await this.getProfile(userId);
+        const updatePayload = {
+            account_number: details.accountNumber,
+            bank_code: details.bankCode,
+            bank_name: details.bankName,
+            account_name: details.accountName,
+            payout_account: {
+                account_number: details.accountNumber,
+                bank_code: details.bankCode,
+                bank_name: details.bankName,
+                account_name: details.accountName,
+            },
+        };
+
+        const { data, error } = await supabase
+            .from('couriers')
+            .update(updatePayload)
+            .eq('id', profile.id)
+            .select()
+            .single();
+
+        if (error) throw new Error(error.message);
+        return data;
+    }
+
+    async initiateWithdrawal(userId: string, amount: number) {
+        const profile = await this.getProfile(userId);
+        const accountNumber = profile?.account_number || profile?.payout_account?.account_number;
+        const bankName = profile?.bank_name || profile?.payout_account?.bank_name;
+
+        if (!accountNumber || !bankName) {
+            throw new Error('No payout bank account configured. Please add your payout account first.');
+        }
+
+        const earnings = await this.getEarnings(userId);
+        if (amount > earnings.currentBalance) {
+            throw new Error(`Insufficient balance. Available balance: ₦${earnings.currentBalance.toLocaleString()}`);
+        }
+
+        const { data: user } = await supabase
+            .from('users')
+            .select('email, phone, first_name, last_name')
+            .eq('id', userId)
+            .maybeSingle();
+
+        const targetEmail = user?.email;
+        const targetPhone = user?.phone || profile?.phone;
+        const otpKey = targetPhone || `courier_withdrawal:${userId}`;
+
+        const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+        const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+        const { error: otpInsertErr } = await supabase.from('otps').insert([{
+            phone: otpKey,
+            otp_code: otpCode,
+            expires_at: expiresAt,
+            is_verified: false,
+        }]);
+        if (otpInsertErr) {
+            console.error('[courier.initiateWithdrawal] OTP insert error:', otpInsertErr.message);
+            throw new Error('Failed to generate verification OTP. Please try again.');
+        }
+
+        if (targetPhone) {
+            try {
+                const termiiApiKey = process.env.TERMII_API_KEY;
+                if (termiiApiKey) {
+                    const cleanPhone = String(targetPhone).startsWith('+')
+                        ? String(targetPhone).substring(1)
+                        : (String(targetPhone).startsWith('0') ? '234' + String(targetPhone).substring(1) : String(targetPhone));
+
+                    await axios.post('https://api.ng.termii.com/api/sms/send', {
+                        to: cleanPhone,
+                        from: process.env.TERMII_SENDER_ID || 'Sendo',
+                        sms: `Your Sendo courier payout verification code is ${otpCode}. Valid for 10 minutes.`,
+                        type: 'plain',
+                        channel: 'dnd',
+                        api_key: termiiApiKey,
+                    });
+                }
+            } catch (smsErr: any) {
+                console.error('[COURIER WITHDRAWAL SMS] Termii error:', smsErr.response?.data || smsErr.message);
+            }
+        }
+
+        if (targetEmail) {
+            const emailService = new EmailService();
+            const riderName = [user?.first_name, user?.last_name].filter(Boolean).join(' ').trim() || 'Rider';
+            await emailService.sendEmail(
+                targetEmail,
+                'Sendo Payout Withdrawal Code',
+                `<p>Hello ${riderName},</p><p>Your 6-digit verification code to confirm payout withdrawal of <b>₦${amount.toLocaleString()}</b> is:</p><h1 style="color: #fb272c;">${otpCode}</h1><p>Valid for 10 minutes. Do not share this code.</p>`
+            );
+        }
+
+        return {
+            success: true,
+            message: `Verification code sent via SMS to ${targetPhone || 'your phone number'} and email.`,
+            amount,
+            payoutAccount: {
+                accountNumber,
+                bankName,
+                accountName: profile?.account_name || profile?.payout_account?.account_name || 'Courier',
+            },
+        };
+    }
+
+    async confirmWithdrawal(userId: string, amount: number, otpCode: string) {
+        const profile = await this.getProfile(userId);
+        const { data: user } = await supabase
+            .from('users')
+            .select('phone')
+            .eq('id', userId)
+            .maybeSingle();
+
+        const otpKeys = Array.from(
+            new Set([user?.phone, profile?.phone, `courier_withdrawal:${userId}`].filter(Boolean) as string[])
+        );
+
+        const { data: otpRecords } = await supabase
+            .from('otps')
+            .select('*')
+            .in('phone', otpKeys)
+            .eq('otp_code', otpCode.trim())
+            .eq('is_verified', false)
+            .gt('expires_at', new Date().toISOString())
+            .order('created_at', { ascending: false })
+            .limit(1);
+
+        const latestOtp = otpRecords && otpRecords[0];
+        if (!latestOtp) {
+            throw new Error('Invalid or expired verification OTP code. Please check and try again.');
+        }
+
+        const accountNumber = profile?.account_number || profile?.payout_account?.account_number || '';
+        const bankCode = profile?.bank_code || profile?.payout_account?.bank_code || '';
+        const bankName = profile?.bank_name || profile?.payout_account?.bank_name || 'Bank';
+        const accountName = profile?.account_name || profile?.payout_account?.account_name || 'Courier';
+
+        const { data: withdrawal, error } = await supabase
+            .from('courier_withdrawal_requests')
+            .insert([{
+                courier_id: profile.id,
+                user_id: userId,
+                amount,
+                bank_name: bankName,
+                account_number: accountNumber,
+                account_name: accountName,
+                bank_code: bankCode,
+                status: 'pending',
+                otp_code: otpCode,
+            }])
+            .select()
+            .single();
+
+        if (error) throw new Error(error.message);
+
+        try {
+            await supabase.from('otps').update({ is_verified: true }).eq('id', latestOtp.id);
+        } catch {
+            // ignore
+        }
+
+        return withdrawal;
+    }
+
+    async getWithdrawals(userId: string) {
+        const profile = await this.getProfile(userId);
+        const { data, error } = await supabase
+            .from('courier_withdrawal_requests')
+            .select('*')
+            .eq('courier_id', profile.id)
+            .order('created_at', { ascending: false });
+
+        if (error) {
+            console.warn('[courier.getWithdrawals] Error:', error.message);
+            return [];
+        }
+        return data || [];
     }
 
     private async addEarning(courierId: string, amount: number, orderId: string) {

@@ -79,6 +79,16 @@ export class AdminTransactionsController {
         return res.json(result);
     }
 
+    async updateCourierWithdrawalStatus(req: Request, res: Response) {
+        const id = req.params.id as string;
+        const { status, reason } = req.body || {};
+        if (!status) {
+            return res.status(400).json({ success: false, message: 'Status is required' });
+        }
+        const result = await service.updateCourierWithdrawalStatus(id, status, reason);
+        return res.status(result.success ? 200 : 400).json(result);
+    }
+
     async getStoreDisbursements(req: Request, res: Response) {
         const { page, limit, dateFrom, dateTo, status } = req.query;
         const result = await service.getStoreDisbursements({

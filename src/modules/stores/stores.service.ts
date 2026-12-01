@@ -135,9 +135,25 @@ function applyTypeFilter(query: any, type?: string) {
     return query.or(`${catFilter},${typeFilter}`);
 }
 
+function sanitizePublicStore(store: any) {
+    if (!store || typeof store !== 'object') return store;
+    const {
+        account_number,
+        bank_code,
+        bank_name,
+        account_name,
+        payout_account,
+        user_id,
+        push_id,
+        verification_rejection_reason,
+        ...publicFields
+    } = store;
+    return publicFields;
+}
+
 function annotateAvailability(stores: any[]) {
     return (stores || []).map((store) => ({
-        ...store,
+        ...sanitizePublicStore(store),
         is_available: isMerchantAvailable(store),
     }));
 }
@@ -425,7 +441,7 @@ export class StoresService {
         }
 
         return {
-            ...data,
+            ...sanitizePublicStore(data),
             is_available: isMerchantAvailable(data),
         };
     }

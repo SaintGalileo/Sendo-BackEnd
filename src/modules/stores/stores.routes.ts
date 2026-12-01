@@ -5,6 +5,8 @@ import { authMiddleware } from '../../common/middleware/auth.middleware';
 const router = Router();
 const storesController = new StoresController();
 
+router.use(authMiddleware);
+
 // Consumer discovery endpoints
 router.get('/', storesController.getStores);
 router.get('/search', storesController.getStores); // Map /search to the same list endpoint with q=? param support

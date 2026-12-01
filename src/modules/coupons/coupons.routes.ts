@@ -7,7 +7,7 @@ const router = Router();
 const couponsController = new CouponsController();
 
 // generic fetch
-router.get('/', couponsController.getCoupons);
+router.get('/', authMiddleware, couponsController.getCoupons);
 
 // apply mapping
 router.post('/apply', authMiddleware, roleMiddleware(['consumer']), couponsController.applyCoupon);
