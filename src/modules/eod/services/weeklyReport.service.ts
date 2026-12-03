@@ -16,6 +16,7 @@ import {
   weeklyDueAt,
 } from '../lagosTime';
 import { DailyPulse, listOwnPulses } from './dailyPulse.service';
+import { GmPriority, listMyPublishedPriorities } from './gmPriority.service';
 
 export interface WeeklyReport {
   id: string;
@@ -30,7 +31,14 @@ export interface WeeklyReport {
   instagram_post_count: number | null;
   instagram_links: string[];
   slowed_progress: string | null;
+  /** Retired in favour of the three fields below. Kept for history. */
   tried_worked_failed: string | null;
+  what_i_tried: string | null;
+  what_worked: string | null;
+  what_did_not_work: string | null;
+  weekly_issues: Array<{ text: string; recurring: boolean }>;
+  /** First submitted after the Sunday 21:00 marker. Set by the database. */
+  submitted_late: boolean;
   task_status: Array<{ title: string; status: string; note?: string | null }> | null;
   outstanding_work: string | null;
   blockers: string | null;
@@ -160,7 +168,7 @@ export interface WeeklyView {
   };
   report: WeeklyReport | null;
   coverage: {
-    days: Array<{ date: string; status: string; submitted: DailyPulse | null }>;
+    days: Array<{ date: string; status: string; late: boolean; submitted: DailyPulse | null }>;
     expected: number;
     submitted: number;
     missing: number;
@@ -175,6 +183,8 @@ export interface WeeklyView {
   } | null;
   ordersCompleted: number | null;
   dailyEntries: DailyPulse[];
+  /** Targets the GM assigned and published to this person for this week. */
+  targets: GmPriority[];
 }
 
 export async function buildOwnWeeklyView(
@@ -185,7 +195,7 @@ export async function buildOwnWeeklyView(
   const weekEnd = saturdayOf(args.weekStart);
   const today = lagosDateOf(now);
 
-  const [report, pulses, rollupRes] = await Promise.all([
+  const [report, pulses, rollupRes, allTargets] = await Promise.all([
     getWeeklyReportForUser(client, args.userId, args.weekStart),
     listOwnPulses(client, args.weekStart, weekEnd),
     client
@@ -193,11 +203,13 @@ export async function buildOwnWeeklyView(
       .select('submitted_days, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, engineer_entries')
       .eq('week_start_date', args.weekStart)
       .maybeSingle(),
+    listMyPublishedPriorities(client, args.userId),
   ]);
   if (rollupRes.error) throw toEodError(rollupRes.error);
 
   const submittedDates = new Set(pulses.map((p) => p.report_date));
-  const coverage = computeCoverage(args.weekStart, weekEnd, submittedDates, now);
+  const lateDates = new Set(pulses.filter((p) => p.submitted_late).map((p) => p.report_date));
+  const coverage = computeCoverage(args.weekStart, weekEnd, submittedDates, now, lateDates);
   const byDate = new Map(pulses.map((p) => [p.report_date, p]));
 
   let ordersCompleted: number | null = null;
@@ -226,7 +238,7 @@ export async function buildOwnWeeklyView(
     },
     report,
     coverage: {
-      days: coverage.days.map((d) => ({ date: d.date, status: d.status, submitted: byDate.get(d.date) ?? null })),
+      days: coverage.days.map((d) => ({ date: d.date, status: d.status, late: d.late, submitted: byDate.get(d.date) ?? null })),
       expected: coverage.expected,
       submitted: coverage.submitted,
       missing: coverage.missing,
@@ -234,5 +246,6 @@ export async function buildOwnWeeklyView(
     rollup: (rollupRes.data as WeeklyView['rollup']) ?? null,
     ordersCompleted,
     dailyEntries: pulses,
+    targets: allTargets.filter((t) => t.week_start_date === args.weekStart),
   };
 }

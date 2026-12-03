@@ -172,6 +172,7 @@ describe('authentication and roles', () => {
       ['GET', '/eod/gm/priorities'],
       ['POST', '/eod/gm/priorities', { assignee_id: TEAM_ID, title: 'x', week_start_date: '2026-11-30', deadline_date: '2026-12-04' }],
       ['PATCH', `/eod/gm/priorities/${PRIORITY_ID}`, { title: 'x' }],
+      ['PUT', '/eod/gm/priorities/rank', { assignee_id: TEAM_ID, week_start_date: '2026-11-30', ordered_ids: [] }],
       ['GET', `/eod/gm/priorities/${PRIORITY_ID}/events`],
       ['GET', '/eod/gm/export?week=2026-11-30&format=pdf'],
       ['GET', '/eod/gm/export?week=2026-11-30&format=csv'],
@@ -344,6 +345,8 @@ describe('super-admin read access and GM-only writes', () => {
     state.isReader = true;
     const post = await call('POST', '/eod/gm/priorities', { token: tokens.reader(), body: {} });
     expect(post.status).toBe(403);
+    const rank = await call('PUT', '/eod/gm/priorities/rank', { token: tokens.reader(), body: {} });
+    expect(rank.status).toBe(403);
     const roster = await call('PUT', `/eod/gm/team/${UID_UYO}`, { token: tokens.reader(), body: {} });
     expect(roster.status).toBe(403);
     const edit = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${openReportingDay()}`, {

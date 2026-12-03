@@ -1,25 +1,28 @@
 /**
  * Pure coverage rules for pulses, weekly reports and priorities.
  *
- * Key rule: a missing record is "missing", never a zero submission. A day becomes missing only
- * after its 8:00 PM Lagos cutoff, so a day still in progress is "due", not "missing".
+ * Key rule: a missing record is "missing", never a zero submission. The 8:00 PM Lagos cutoff is a marker,
+ * not a lock: today is "due" until 21:00 and "overdue" from 21:00 to midnight (still accepted, and labelled
+ * late when submitted). A day with nothing submitted is "missing" only once it is over.
  */
 import { PriorityStatus } from './eod.constants';
 import {
   addCalendarDays,
   lagosDateOf,
   mondayOf,
-  pulseDueAt,
+  pulseLateAfter,
   reportingDaysBetween,
   sundayOf,
-  weeklyDueAt,
+  weeklyLateAfter,
 } from './lagosTime';
 
-export type PulseDayStatus = 'submitted' | 'missing' | 'due' | 'upcoming';
+export type PulseDayStatus = 'submitted' | 'missing' | 'due' | 'overdue' | 'upcoming';
 
 export interface PulseDay {
   date: string;
   status: PulseDayStatus;
+  /** True when the day was first submitted after the 21:00 marker. Only meaningful when submitted. */
+  late: boolean;
 }
 
 export interface PulseCoverage {
@@ -29,8 +32,12 @@ export interface PulseCoverage {
   submitted: number;
   missing: number;
   due: number;
+  /** Today, past the 21:00 marker, nothing submitted yet (still accepted, will be labelled late). */
+  overdue: number;
   upcoming: number;
-  /** Submitted as a percentage of days whose cutoff has passed. Null when none have passed. */
+  /** Submitted days that were first submitted after the marker. */
+  late: number;
+  /** Submitted as a percentage of days that are over. Null when none are over. */
   percentage: number | null;
   /** Consecutive submitted days ending at the most recent closed day. */
   streak: number;
@@ -42,7 +49,7 @@ export function pulseDayStatus(date: string, submitted: ReadonlySet<string>, now
   const today = lagosDateOf(now);
   if (date > today) return 'upcoming';
   if (date === today) {
-    return now.getTime() >= pulseDueAt(date).getTime() ? 'missing' : 'due';
+    return now.getTime() >= pulseLateAfter(date).getTime() ? 'overdue' : 'due';
   }
   return 'missing';
 }
@@ -51,7 +58,7 @@ export function currentStreak(days: PulseDay[]): number {
   let streak = 0;
   for (let i = days.length - 1; i >= 0; i -= 1) {
     const status = days[i].status;
-    if (status === 'due' || status === 'upcoming') continue;
+    if (status === 'due' || status === 'overdue' || status === 'upcoming') continue;
     if (status === 'submitted') {
       streak += 1;
     } else {
@@ -66,10 +73,12 @@ export function computeCoverage(
   to: string,
   submitted: ReadonlySet<string>,
   now: Date,
+  lateDates: ReadonlySet<string> = new Set(),
 ): PulseCoverage {
-  const days = reportingDaysBetween(from, to).map((date) => ({
+  const days: PulseDay[] = reportingDaysBetween(from, to).map((date) => ({
     date,
     status: pulseDayStatus(date, submitted, now),
+    late: submitted.has(date) && lateDates.has(date),
   }));
   const count = (status: PulseDayStatus) => days.filter((d) => d.status === status).length;
   const submittedCount = count('submitted');
@@ -81,7 +90,9 @@ export function computeCoverage(
     submitted: submittedCount,
     missing,
     due: count('due'),
+    overdue: count('overdue'),
     upcoming: count('upcoming'),
+    late: days.filter((d) => d.late).length,
     percentage: closed === 0 ? null : Math.round((submittedCount / closed) * 100),
     streak: currentStreak(days),
     missingDates: days.filter((d) => d.status === 'missing').map((d) => d.date),
@@ -102,7 +113,7 @@ export function weeklyDisplayStatus(
   if (report === 'submitted') return 'submitted';
   const currentWeek = mondayOf(lagosDateOf(now));
   if (weekStart > currentWeek) return 'upcoming';
-  if (now.getTime() >= weeklyDueAt(weekStart).getTime()) return 'overdue';
+  if (now.getTime() >= weeklyLateAfter(weekStart).getTime()) return 'overdue';
   return report === 'draft' ? 'draft' : 'due';
 }
 

@@ -9,11 +9,13 @@ import {
   lagosInstant,
   mondayOf,
   pulseDueAt,
+  pulseLateAfter,
   reportingDaysBetween,
   saturdayOf,
   sundayOf,
   weekStartsBetween,
   weeklyDueAt,
+  weeklyLateAfter,
 } from '../lagosTime';
 import { pulseDayStatus, priorityTiming, weeklyDisplayStatus, computeCoverage } from '../coverage';
 
@@ -80,20 +82,54 @@ describe('due instants are exact Lagos times', () => {
   it('weekly reports are due Sunday 20:00 WAT', () => {
     expect(weeklyDueAt('2026-11-30').toISOString()).toBe('2026-12-06T19:00:00.000Z');
   });
+
+  it('the late marker is 21:00 WAT for a pulse and Sunday 21:00 WAT for a weekly report', () => {
+    expect(pulseLateAfter('2026-12-03').toISOString()).toBe('2026-12-03T20:00:00.000Z');
+    expect(weeklyLateAfter('2026-11-30').toISOString()).toBe('2026-12-06T20:00:00.000Z');
+  });
 });
 
-describe('coverage cutoffs: a day is missing only after 20:00 Lagos', () => {
+describe('coverage cutoffs: 20:00 is a marker, a day is missing only once it is over', () => {
   const submitted = new Set<string>();
   const today = '2026-12-03';
 
-  it('is due, not missing, one second before the 20:00 cutoff', () => {
-    const before = new Date('2026-12-03T18:59:59.000Z'); // 19:59:59 WAT
-    expect(pulseDayStatus(today, submitted, before)).toBe('due');
+  it('is due before the 21:00 marker, including the 20:00 to 21:00 range', () => {
+    expect(pulseDayStatus(today, submitted, new Date('2026-12-03T18:59:59.000Z'))).toBe('due'); // 19:59:59 WAT
+    expect(pulseDayStatus(today, submitted, new Date('2026-12-03T19:00:00.000Z'))).toBe('due'); // 20:00 WAT
+    expect(pulseDayStatus(today, submitted, new Date('2026-12-03T19:59:59.000Z'))).toBe('due'); // 20:59:59 WAT
   });
 
-  it('becomes missing at the 20:00 cutoff', () => {
-    const at = new Date('2026-12-03T19:00:00.000Z'); // 20:00 WAT
-    expect(pulseDayStatus(today, submitted, at)).toBe('missing');
+  it('becomes overdue, not missing, from 21:00 until midnight (a late submission is still accepted)', () => {
+    expect(pulseDayStatus(today, submitted, new Date('2026-12-03T20:00:00.000Z'))).toBe('overdue'); // 21:00 WAT
+    expect(pulseDayStatus(today, submitted, new Date('2026-12-03T22:59:59.000Z'))).toBe('overdue'); // 23:59:59 WAT
+  });
+
+  it('becomes missing once the day is over', () => {
+    expect(pulseDayStatus(today, submitted, new Date('2026-12-03T23:00:00.000Z'))).toBe('missing'); // 00:00 WAT, next day
+  });
+
+  it('counts late submissions without treating them as missing', () => {
+    const now = new Date('2026-12-04T10:00:00.000Z');
+    const coverage = computeCoverage(
+      '2026-12-01',
+      '2026-12-03',
+      new Set(['2026-12-01', '2026-12-02']),
+      now,
+      new Set(['2026-12-02']),
+    );
+    expect(coverage.submitted).toBe(2);
+    expect(coverage.late).toBe(1);
+    expect(coverage.days.map((d) => d.late)).toEqual([false, true, false]);
+    expect(coverage.missing).toBe(1);
+  });
+
+  it('counts an overdue day separately and keeps it out of the closed percentage', () => {
+    const now = new Date('2026-12-03T20:30:00.000Z'); // 21:30 WAT
+    const coverage = computeCoverage('2026-12-02', '2026-12-03', new Set(['2026-12-02']), now);
+    expect(coverage.overdue).toBe(1);
+    expect(coverage.missing).toBe(0);
+    expect(coverage.percentage).toBe(100);
+    expect(coverage.streak).toBe(1);
   });
 
   it('marks past days missing and future days upcoming', () => {
@@ -122,12 +158,14 @@ describe('coverage cutoffs: a day is missing only after 20:00 Lagos', () => {
 });
 
 describe('weekly and priority status', () => {
-  it('shows a week as due until Sunday 20:00, then overdue', () => {
-    const beforeDue = new Date('2026-12-06T18:59:59.000Z');
-    const atDue = new Date('2026-12-06T19:00:00.000Z');
-    expect(weeklyDisplayStatus('2026-11-30', null, beforeDue)).toBe('due');
-    expect(weeklyDisplayStatus('2026-11-30', null, atDue)).toBe('overdue');
-    expect(weeklyDisplayStatus('2026-11-30', 'submitted', atDue)).toBe('submitted');
+  it('shows a week as due through the Sunday 20:00 to 21:00 marker range, then overdue', () => {
+    const atDue = new Date('2026-12-06T19:00:00.000Z'); // 20:00 WAT
+    const beforeMarker = new Date('2026-12-06T19:59:59.000Z'); // 20:59:59 WAT
+    const atMarker = new Date('2026-12-06T20:00:00.000Z'); // 21:00 WAT
+    expect(weeklyDisplayStatus('2026-11-30', null, atDue)).toBe('due');
+    expect(weeklyDisplayStatus('2026-11-30', null, beforeMarker)).toBe('due');
+    expect(weeklyDisplayStatus('2026-11-30', null, atMarker)).toBe('overdue');
+    expect(weeklyDisplayStatus('2026-11-30', 'submitted', atMarker)).toBe('submitted');
   });
 
   it('flags priorities due within 48 hours and overdue ones, but never a done priority', () => {

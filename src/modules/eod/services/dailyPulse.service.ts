@@ -9,7 +9,7 @@ import { EodHttpError, toEodError } from '../eod.errors';
 import { isReportingDay, lagosDateOf } from '../lagosTime';
 
 export const PULSE_COLUMNS =
-  'id, user_id, pulse_role, city, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced, worked_on, challenges, created_at, updated_at';
+  'id, user_id, pulse_role, city, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced, worked_on, challenges, submitted_late, created_at, updated_at';
 
 export interface DailyPulse {
   id: string;
@@ -24,6 +24,8 @@ export interface DailyPulse {
   issues_faced: string | null;
   worked_on: string | null;
   challenges: string | null;
+  /** First submitted after the 21:00 marker on the report day. Set by the database. */
+  submitted_late: boolean;
   created_at: string;
   updated_at: string;
 }

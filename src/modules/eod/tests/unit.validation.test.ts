@@ -8,11 +8,13 @@ import {
   filterQuerySchema,
   parseReportFilters,
   priorityCreateSchema,
+  priorityRankSchema,
+  priorityUpdateSchema,
   rosterUpsertSchema,
   validateWith,
 } from '../eod.validation';
 import { lastDaysWindow } from '../coverage';
-import { NONE_TEXT } from '../eod.constants';
+import { MAX_DAILY_ENGINEER_TEXT, NONE_TEXT } from '../eod.constants';
 
 const VALID_CITY_ADMIN = {
   merchants_contacted: 5,
@@ -85,19 +87,55 @@ describe('daily pulse validation (Engineer)', () => {
     expect(value.challenges).toBe(NONE_TEXT);
   });
 
-  it('rejects blank worked-on text and text above the length cap', () => {
+  it('rejects blank worked-on text and text above the length cap, and allows long entries up to it', () => {
     expectFail(validateWith(engineerPulseSchema, { worked_on: '   ' }));
-    expectFail(validateWith(engineerPulseSchema, { worked_on: 'x'.repeat(2001) }));
+    expectFail(validateWith(engineerPulseSchema, { worked_on: 'x'.repeat(MAX_DAILY_ENGINEER_TEXT + 1) }));
+    expectFail(validateWith(engineerPulseSchema, { worked_on: 'Fix', challenges: 'x'.repeat(MAX_DAILY_ENGINEER_TEXT + 1) }));
+    expectOk(validateWith(engineerPulseSchema, { worked_on: 'x'.repeat(MAX_DAILY_ENGINEER_TEXT) }));
   });
 });
 
 describe('weekly report validation', () => {
   it('turns blank weekly text into null (not entered), and blank counts into null', () => {
     const value = expectOk(
-      validateWith(cityAdminWeeklySchema, { slowed_progress: '  ', couriers_verified: '' }),
+      validateWith(cityAdminWeeklySchema, { slowed_progress: '  ', instagram_post_count: '' }),
     );
     expect(value.slowed_progress).toBeNull();
-    expect(value.couriers_verified).toBeNull();
+    expect(value.instagram_post_count).toBeNull();
+    expect(value.what_i_tried).toBeNull();
+    expect(value.what_worked).toBeNull();
+    expect(value.what_did_not_work).toBeNull();
+    expect(value.weekly_issues).toEqual([]);
+  });
+
+  it('takes the four weekly reflections and no longer accepts the combined box or couriers verified', () => {
+    const ok = expectOk(
+      validateWith(cityAdminWeeklySchema, {
+        what_i_tried: ' Door to door ',
+        what_worked: 'Referrals',
+        what_did_not_work: 'Flyers',
+        slowed_progress: 'Power cuts',
+        next_week_priorities: 'Sign 5 merchants',
+      }),
+    );
+    expect(ok.what_i_tried).toBe('Door to door');
+    expectFail(validateWith(cityAdminWeeklySchema, { tried_worked_failed: 'old' }));
+    expectFail(validateWith(cityAdminWeeklySchema, { couriers_verified: 3 }));
+  });
+
+  it('marks recurring issues and keeps the list small and well formed', () => {
+    const ok = expectOk(
+      validateWith(cityAdminWeeklySchema, {
+        weekly_issues: [{ text: 'Network down in Uyo', recurring: true }, { text: 'Late rider' }],
+      }),
+    );
+    expect(ok.weekly_issues).toEqual([
+      { text: 'Network down in Uyo', recurring: true },
+      { text: 'Late rider', recurring: false },
+    ]);
+    expectFail(validateWith(cityAdminWeeklySchema, { weekly_issues: [{ text: '   ' }] }));
+    expectFail(validateWith(cityAdminWeeklySchema, { weekly_issues: [{ text: 'x', recurring: 'yes' }] }));
+    expectFail(validateWith(cityAdminWeeklySchema, { weekly_issues: Array(31).fill({ text: 'x' }) }));
   });
 
   it('accepts only http and https links and caps the number of links', () => {
@@ -112,12 +150,26 @@ describe('weekly report validation', () => {
     expectFail(validateWith(engineerWeeklySchema, { version: 1.5 }));
   });
 
-  it('validates engineer task statuses against the allowed list', () => {
+  it('validates engineer task statuses against done, in progress and blocked', () => {
     expectFail(validateWith(engineerWeeklySchema, { task_status: [{ title: 'Ship', status: 'maybe' }] }));
+    expectFail(validateWith(engineerWeeklySchema, { task_status: [{ title: 'Ship', status: 'not_started' }] }));
     const ok = expectOk(
       validateWith(engineerWeeklySchema, { task_status: [{ title: 'Ship', status: 'done' }] }),
     );
     expect(ok.task_status[0].status).toBe('done');
+    expectOk(validateWith(engineerWeeklySchema, { task_status: [{ title: 'Ship', status: 'in_progress' }] }));
+  });
+
+  it('requires a one-line reason for a blocked task', () => {
+    const missing = expectFail(validateWith(engineerWeeklySchema, { task_status: [{ title: 'Ship', status: 'blocked' }] }));
+    expect(missing.join(' ')).toMatch(/blocked task needs a one-line reason/i);
+    expectFail(validateWith(engineerWeeklySchema, { task_status: [{ title: 'Ship', status: 'blocked', note: '   ' }] }));
+    const ok = expectOk(
+      validateWith(engineerWeeklySchema, {
+        task_status: [{ title: 'Ship', status: 'blocked', note: 'Waiting on the payment provider' }],
+      }),
+    );
+    expect(ok.task_status[0].note).toBe('Waiting on the payment provider');
   });
 });
 
@@ -174,5 +226,24 @@ describe('report filters', () => {
   it('accepts only csv or pdf for export format', () => {
     expectFail(validateWith(filterQuerySchema, { format: 'xlsx' }));
     expectOk(validateWith(filterQuerySchema, { format: 'pdf' }));
+  });
+});
+
+describe('priority rank validation', () => {
+  it('accepts a rank from 1 to 100 or null, and rejects anything else', () => {
+    expectOk(validateWith(priorityUpdateSchema, { priority_rank: 1 }));
+    expectOk(validateWith(priorityUpdateSchema, { priority_rank: null }));
+    expectFail(validateWith(priorityUpdateSchema, { priority_rank: 0 }));
+    expectFail(validateWith(priorityUpdateSchema, { priority_rank: 101 }));
+    expectFail(validateWith(priorityUpdateSchema, { priority_rank: '2' }));
+  });
+
+  it('takes an ordered list of target ids for one person and week, and an empty list clears the order', () => {
+    const base = { assignee_id: GUID, week_start_date: '2026-11-30' };
+    expectOk(validateWith(priorityRankSchema, { ...base, ordered_ids: [GUID] }));
+    expectOk(validateWith(priorityRankSchema, { ...base, ordered_ids: [] }));
+    expectFail(validateWith(priorityRankSchema, { ...base }));
+    expectFail(validateWith(priorityRankSchema, { ...base, ordered_ids: ['nope'] }));
+    expectFail(validateWith(priorityRankSchema, { ...base, week_start_date: '2026-12-01', ordered_ids: [] }));
   });
 });

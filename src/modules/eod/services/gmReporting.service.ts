@@ -59,7 +59,6 @@ export interface TrendPoint {
   merchants_signed_up: number | null;
   couriers_contacted: number | null;
   couriers_recruited: number | null;
-  couriers_verified: number | null;
   orders_completed: number | null;
 }
 
@@ -82,7 +81,16 @@ export interface PersonSummary {
   totals: Record<string, number | null>;
   totalsSource: Record<string, MetricSource>;
   latestSubmitted: DailyPulse | null;
-  weeks: Array<{ weekStart: string; status: WeeklyDisplayStatus; dueAt: string; report: WeeklyReport | null }>;
+  weeks: Array<{
+    weekStart: string;
+    status: WeeklyDisplayStatus;
+    dueAt: string;
+    report: WeeklyReport | null;
+    /** Delivered orders in this admin's city that week (City Admins only). Null when unavailable. */
+    ordersCompleted: number | null;
+    /** Published GM targets assigned to this person for the week. */
+    targets: { total: number; done: number };
+  }>;
 }
 
 export interface GmOverview {
@@ -92,7 +100,15 @@ export interface GmOverview {
   filters: { from: string; to: string; person: string | null; city: City | null; role: PulseRole | null };
   summary: {
     metrics: SummaryMetric[];
-    coverage: { expected: number; submitted: number; missing: number; due: number; percentage: number | null };
+    coverage: {
+      expected: number;
+      submitted: number;
+      missing: number;
+      due: number;
+      overdue: number;
+      late: number;
+      percentage: number | null;
+    };
     overdueWeeklyReports: number;
     missingDays: number;
     priorities: { total: number; notStarted: number; inProgress: number; done: number; overdue: number; dueSoon: number };
@@ -119,7 +135,6 @@ const METRIC_LABELS: Record<string, string> = {
   merchants_signed_up: 'Merchants Signed Up',
   couriers_contacted: 'Couriers Contacted',
   couriers_recruited: 'Couriers Recruited',
-  couriers_verified: 'Couriers Verified',
   orders_completed: 'Orders Completed',
 };
 
@@ -282,6 +297,26 @@ function flagsFor(member: RosterMember, pulses: DailyPulse[], weeklies: WeeklyRe
     if (w.blockers && w.blockers.trim() && w.blockers !== NONE_TEXT) {
       flags.push({ kind: 'blocker', userId: member.user_id, displayName: name, date: w.week_start_date, text: w.blockers });
     }
+    for (const issue of w.weekly_issues ?? []) {
+      if (!issue.recurring) continue;
+      flags.push({
+        kind: 'issue',
+        userId: member.user_id,
+        displayName: name,
+        date: w.week_start_date,
+        text: `Recurring: ${issue.text}`,
+      });
+    }
+    for (const task of w.task_status ?? []) {
+      if (task.status !== 'blocked') continue;
+      flags.push({
+        kind: 'blocker',
+        userId: member.user_id,
+        displayName: name,
+        date: w.week_start_date,
+        text: `${task.title}: ${task.note ?? ''}`.trim(),
+      });
+    }
   }
   return flags;
 }
@@ -313,7 +348,13 @@ export async function buildGmOverview(
   const people: PersonSummary[] = roster.map((member) => {
     const userPulses = pulsesByUser.get(member.user_id) ?? [];
     const userWeeklies = weekliesByUser.get(member.user_id) ?? [];
-    const coverage = computeCoverage(filters.from, filters.to, new Set(userPulses.map((p) => p.report_date)), now);
+    const coverage = computeCoverage(
+      filters.from,
+      filters.to,
+      new Set(userPulses.map((p) => p.report_date)),
+      now,
+      new Set(userPulses.filter((p) => p.submitted_late).map((p) => p.report_date)),
+    );
 
     const totals: Record<string, number | null> = {};
     const totalsSource: Record<string, MetricSource> = {};
@@ -322,9 +363,6 @@ export async function buildGmOverview(
         totals[key] = sumOrNull(userPulses.map((p) => p[key]));
         totalsSource[key] = totals[key] === null ? 'missing' : 'submitted';
       }
-      const submittedWeeks = userWeeklies.filter((w) => w.status === 'submitted');
-      totals.couriers_verified = sumOrNull(submittedWeeks.map((w) => w.couriers_verified));
-      totalsSource.couriers_verified = totals.couriers_verified === null ? 'missing' : 'submitted';
       const cityOrders = member.city ? weekStarts.map((ws) => orders.get(`${member.city}|${ws}`) ?? null) : [];
       totals.orders_completed = sumOrNull(cityOrders);
       totalsSource.orders_completed = totals.orders_completed === null ? 'unavailable' : 'calculated';
@@ -335,11 +373,17 @@ export async function buildGmOverview(
 
     const weeks = weekStarts.map((weekStart) => {
       const report = userWeeklies.find((w) => w.week_start_date === weekStart) ?? null;
+      const myTargets = priorities.filter(
+        (p) => p.assignee_id === member.id && p.week_start_date === weekStart && p.is_published,
+      );
       return {
         weekStart,
         status: weeklyDisplayStatus(weekStart, report?.status ?? null, now),
         dueAt: weeklyDueAt(weekStart).toISOString(),
         report,
+        ordersCompleted:
+          member.pulse_role === 'city_admin' && member.city ? (orders.get(`${member.city}|${weekStart}`) ?? null) : null,
+        targets: { total: myTargets.length, done: myTargets.filter((p) => p.status === 'done').length },
       };
     });
 
@@ -363,7 +407,6 @@ export async function buildGmOverview(
     const start = weekStart > filters.from ? weekStart : filters.from;
     const end = weekEnd < filters.to ? weekEnd : filters.to;
     const weekPulses = pulses.filter((p) => p.report_date >= weekStart && p.report_date <= weekEnd);
-    const weekWeeklies = weeklies.filter((w) => w.week_start_date === weekStart && w.status === 'submitted');
     const cityOrderValues = ordersCities.map((c) => orders.get(`${c}|${weekStart}`) ?? null);
     return {
       weekStart,
@@ -374,13 +417,12 @@ export async function buildGmOverview(
       merchants_signed_up: sumOrNull(weekPulses.map((p) => p.merchants_signed_up)),
       couriers_contacted: sumOrNull(weekPulses.map((p) => p.couriers_contacted)),
       couriers_recruited: sumOrNull(weekPulses.map((p) => p.couriers_recruited)),
-      couriers_verified: sumOrNull(weekWeeklies.map((w) => w.couriers_verified)),
       orders_completed: sumOrNull(cityOrderValues),
     };
   });
 
   const trendSeries = (key: keyof TrendPoint) => trend.map((t) => t[key] as number | null);
-  const metricKeys = [...CITY_ADMIN_METRICS, 'couriers_verified', 'orders_completed'] as const;
+  const metricKeys = [...CITY_ADMIN_METRICS, 'orders_completed'] as const;
   const metrics: SummaryMetric[] = metricKeys.map((key) => {
     const series = trendSeries(key);
     const value = sumOrNull(series);
@@ -429,8 +471,10 @@ export async function buildGmOverview(
       submitted: acc.submitted + p.coverage.submitted,
       missing: acc.missing + p.coverage.missing,
       due: acc.due + p.coverage.due,
+      overdue: acc.overdue + p.coverage.overdue,
+      late: acc.late + p.coverage.late,
     }),
-    { expected: 0, submitted: 0, missing: 0, due: 0 },
+    { expected: 0, submitted: 0, missing: 0, due: 0, overdue: 0, late: 0 },
   );
   const closed = coverageTotals.submitted + coverageTotals.missing;
 
@@ -491,7 +535,7 @@ export async function buildGmHome(client: SupabaseClient, now: Date) {
     overview,
     openPriorities,
     missingToday: overview.people
-      .filter((p) => p.coverage.days.some((d) => d.date === today && d.status === 'missing'))
+      .filter((p) => p.coverage.days.some((d) => d.date === today && d.status === 'overdue'))
       .map((p) => p.displayName),
     todayLabel: formatLagosDate(today),
   };

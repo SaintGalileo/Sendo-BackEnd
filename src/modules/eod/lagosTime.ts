@@ -5,7 +5,7 @@
  * exact. Dates are plain 'YYYY-MM-DD' strings in the Lagos calendar. Instants are JS Dates.
  * Pure functions, no I/O.
  */
-import { PULSE_DUE_TIME, WEEKLY_DUE_TIME } from './eod.constants';
+import { LATE_AFTER_TIME, PULSE_DUE_TIME, WEEKLY_DUE_TIME } from './eod.constants';
 
 const LAGOS_OFFSET_MS = 60 * 60 * 1000;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -97,6 +97,16 @@ export function pulseDueAt(date: string): Date {
 /** When the weekly report for `weekStart` becomes due (Sunday 8:00 PM Lagos). */
 export function weeklyDueAt(weekStart: string): Date {
   return lagosInstant(sundayOf(weekStart), WEEKLY_DUE_TIME);
+}
+
+/** After this instant a first submission for the day is labelled late (21:00 Lagos on that day). */
+export function pulseLateAfter(date: string): Date {
+  return lagosInstant(date, LATE_AFTER_TIME);
+}
+
+/** After this instant a first submission of the weekly report is labelled late (Sunday 21:00 Lagos). */
+export function weeklyLateAfter(weekStart: string): Date {
+  return lagosInstant(sundayOf(weekStart), LATE_AFTER_TIME);
 }
 
 /** UTC bounds for an inclusive Lagos date range, for timestamptz filters. */

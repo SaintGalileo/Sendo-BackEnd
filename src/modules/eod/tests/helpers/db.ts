@@ -118,6 +118,26 @@ export interface EodDatabase {
   newTables: string[];
 }
 
+/** Overrides the database's Lagos wall clock ('YYYY-MM-DD HH:MM:SS'). Runs as the database owner. */
+export async function setLagosNow(db: PGlite, timestamp: string): Promise<void> {
+  await db.exec('RESET ROLE');
+  await db.exec(`
+    CREATE OR REPLACE FUNCTION public.eod_lagos_now() RETURNS timestamp
+    LANGUAGE sql STABLE SET search_path = pg_catalog
+    AS $$ SELECT TIMESTAMP '${timestamp}' $$;
+  `);
+}
+
+/** Overrides the database's Lagos "today". Runs as the database owner. */
+export async function setLagosToday(db: PGlite, date: string): Promise<void> {
+  await db.exec('RESET ROLE');
+  await db.exec(`
+    CREATE OR REPLACE FUNCTION public.eod_lagos_today() RETURNS date
+    LANGUAGE sql STABLE SET search_path = pg_catalog
+    AS $$ SELECT DATE '${date}' $$;
+  `);
+}
+
 /** Builds a fresh database with the fixture, all EOD migrations, and the test roster. */
 export async function createEodDatabase(): Promise<EodDatabase> {
   const db = new PGlite();
@@ -133,6 +153,8 @@ export async function createEodDatabase(): Promise<EodDatabase> {
     LANGUAGE sql STABLE SET search_path = pg_catalog
     AS $$ SELECT DATE '${TEST_TODAY}' $$;
   `);
+  // Pin the Lagos wall clock too (10:00, before the 21:00 marker) so the late rule is deterministic.
+  await setLagosNow(db, `${TEST_TODAY} 10:00:00`);
 
   const after = await listPublicTables(db);
   await db.exec(ROSTER_SQL);

@@ -10,7 +10,7 @@ import { EodHttpError, toEodError } from '../eod.errors';
 import { lagosInstant } from '../lagosTime';
 
 export const PRIORITY_COLUMNS =
-  'id, created_by, updated_by, assignee_id, assignee_user_id, title, description, week_start_date, deadline_at, status, is_published, published_at, created_at, updated_at';
+  'id, created_by, updated_by, assignee_id, assignee_user_id, title, description, week_start_date, deadline_at, status, priority_rank, is_published, published_at, created_at, updated_at';
 
 export interface GmPriority {
   id: string;
@@ -23,6 +23,8 @@ export interface GmPriority {
   week_start_date: string;
   deadline_at: string;
   status: PriorityStatus;
+  /** Null for a plain target (no order). 1 is the top priority once the targets are put in order. */
+  priority_rank: number | null;
   is_published: boolean;
   published_at: string | null;
   created_at: string;
@@ -49,6 +51,7 @@ export interface PriorityUpdateInput {
   deadline_time?: string;
   status?: PriorityStatus;
   is_published?: boolean;
+  priority_rank?: number | null;
 }
 
 /** Deadlines are entered as a Lagos date and time. Lagos has no DST, so +01:00 is exact. */
@@ -86,6 +89,7 @@ export async function updatePriority(
   if (input.week_start_date !== undefined) patch.week_start_date = input.week_start_date;
   if (input.status !== undefined) patch.status = input.status;
   if (input.is_published !== undefined) patch.is_published = input.is_published;
+  if (input.priority_rank !== undefined) patch.priority_rank = input.priority_rank;
   if (input.deadline_date !== undefined) {
     patch.deadline_at = deadlineToInstant(input.deadline_date, input.deadline_time ?? '17:00');
   }
@@ -114,6 +118,7 @@ export async function listPrioritiesForGm(
   let query = client
     .from('gm_priorities')
     .select(`${PRIORITY_COLUMNS}, assignee:team_members!gm_priorities_assignee_id_fkey(display_name, pulse_role, city)`)
+    .order('priority_rank', { ascending: true, nullsFirst: false })
     .order('deadline_at', { ascending: true });
   if (filters.assigneeIds?.length) query = query.in('assignee_id', filters.assigneeIds);
   if (filters.weekStarts?.length) query = query.in('week_start_date', filters.weekStarts);
@@ -130,6 +135,52 @@ export async function listMyPublishedPriorities(client: SupabaseClient, userId: 
     .select(PRIORITY_COLUMNS)
     .eq('assignee_user_id', userId)
     .eq('is_published', true)
+    .order('priority_rank', { ascending: true, nullsFirst: false })
+    .order('deadline_at', { ascending: true });
+  if (error) throw toEodError(error);
+  return (data ?? []) as GmPriority[];
+}
+
+/**
+ * Puts one person's targets for one week in order, which makes them priorities: the first id becomes
+ * priority 1, the next priority 2, and so on. Any other target for that person and week is left
+ * unranked, and an empty list clears the order. The GM's client is user-scoped, and the database
+ * refuses a rank change from anyone else.
+ */
+export async function rankPriorities(
+  client: SupabaseClient,
+  args: { assigneeId: string; weekStart: string; orderedIds: string[] },
+): Promise<GmPriority[]> {
+  if (new Set(args.orderedIds).size !== args.orderedIds.length) {
+    throw new EodHttpError(422, 'Each target can appear only once in the order.');
+  }
+
+  const { data: existing, error: listError } = await client
+    .from('gm_priorities')
+    .select('id')
+    .eq('assignee_id', args.assigneeId)
+    .eq('week_start_date', args.weekStart);
+  if (listError) throw toEodError(listError);
+  const known = new Set(((existing ?? []) as Array<{ id: string }>).map((r) => r.id));
+  if (args.orderedIds.some((id) => !known.has(id))) {
+    throw new EodHttpError(422, 'Every ranked target must belong to this person and week.');
+  }
+
+  const ranks = new Map(args.orderedIds.map((id, index) => [id, index + 1]));
+  for (const id of known) {
+    const { error } = await client
+      .from('gm_priorities')
+      .update({ priority_rank: ranks.get(id) ?? null })
+      .eq('id', id);
+    if (error) throw toEodError(error);
+  }
+
+  const { data, error } = await client
+    .from('gm_priorities')
+    .select(PRIORITY_COLUMNS)
+    .eq('assignee_id', args.assigneeId)
+    .eq('week_start_date', args.weekStart)
+    .order('priority_rank', { ascending: true, nullsFirst: false })
     .order('deadline_at', { ascending: true });
   if (error) throw toEodError(error);
   return (data ?? []) as GmPriority[];

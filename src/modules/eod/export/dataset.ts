@@ -42,6 +42,7 @@ function dailyTable(overview: GmOverview): ExportTable {
     'Role',
     'City',
     'Status',
+    'Late',
     'Merchants contacted',
     'Merchants signed up',
     'Couriers contacted',
@@ -61,6 +62,7 @@ function dailyTable(overview: GmOverview): ExportTable {
         ROLE_LABEL[person.pulseRole] ?? person.pulseRole,
         text(person.city),
         day.status,
+        pulse?.submitted_late ? 'Late' : '',
         pulse?.merchants_contacted ?? '',
         pulse?.merchants_signed_up ?? '',
         pulse?.couriers_contacted ?? '',
@@ -78,7 +80,7 @@ function dailyTable(overview: GmOverview): ExportTable {
     subtitle: `${overview.filters.from} to ${overview.filters.to} (Africa/Lagos)`,
     headers,
     rows,
-    widths: [9, 12, 8, 6, 8, 7, 7, 7, 7, 14, 14, 14, 9],
+    widths: [9, 12, 8, 6, 8, 5, 7, 7, 7, 7, 14, 14, 14, 9],
   };
 }
 
@@ -103,9 +105,26 @@ function personWeekRollup(
   };
 }
 
+const TASK_STATUS_LABEL: Record<string, string> = { done: 'Done', in_progress: 'In progress', blocked: 'Blocked' };
+
 function taskStatusText(report: WeeklyReport | null): string {
   if (!report?.task_status?.length) return '';
-  return report.task_status.map((t) => `${t.title} (${t.status})`).join('; ');
+  return report.task_status
+    .map((t) => {
+      const label = TASK_STATUS_LABEL[t.status] ?? t.status;
+      return t.note ? `${t.title} [${label}: ${t.note}]` : `${t.title} [${label}]`;
+    })
+    .join('; ');
+}
+
+function issuesText(report: WeeklyReport | null): string {
+  if (!report?.weekly_issues?.length) return '';
+  return report.weekly_issues.map((i) => (i.recurring ? `${i.text} (recurring)` : i.text)).join('; ');
+}
+
+function recurringCount(report: WeeklyReport | null): number | string {
+  if (!report) return '';
+  return report.weekly_issues?.filter((i) => i.recurring).length ?? 0;
 }
 
 function weeklyTable(overview: GmOverview): ExportTable {
@@ -116,21 +135,25 @@ function weeklyTable(overview: GmOverview): ExportTable {
     'Role',
     'City',
     'Weekly status',
+    'Late',
     'Expected days',
     'Submitted days',
     'Merchants contacted',
     'Merchants signed up',
     'Couriers contacted',
     'Couriers recruited',
-    'Couriers verified',
+    'Orders completed (city)',
     'Instagram post count',
     'Instagram links',
-    'Slowed progress',
-    'Tried, worked, failed',
+    'Issues faced',
+    'Recurring issues',
+    'What I tried',
+    'What worked',
+    'What did not work',
+    'What slowed me down',
     'Task status',
-    'Outstanding work',
-    'Blockers',
-    'Next week priorities',
+    'Targets and priorities for next week',
+    'GM targets done',
     'Weekly report version',
     'Submitted at (UTC)',
   ];
@@ -146,21 +169,25 @@ function weeklyTable(overview: GmOverview): ExportTable {
         ROLE_LABEL[person.pulseRole] ?? person.pulseRole,
         text(person.city),
         week.status,
+        r?.submitted_late ? 'Late' : '',
         roll.expectedDays,
         roll.submittedDays,
         roll.merchants_contacted ?? '',
         roll.merchants_signed_up ?? '',
         roll.couriers_contacted ?? '',
         roll.couriers_recruited ?? '',
-        r?.couriers_verified ?? '',
+        week.ordersCompleted ?? '',
         r?.instagram_post_count ?? '',
         r?.instagram_links?.length ? r.instagram_links.join(' | ') : '',
+        issuesText(r),
+        recurringCount(r),
+        text(r?.what_i_tried),
+        text(r?.what_worked),
+        text(r?.what_did_not_work),
         text(r?.slowed_progress),
-        text(r?.tried_worked_failed),
         taskStatusText(r),
-        text(r?.outstanding_work),
-        text(r?.blockers),
         text(r?.next_week_priorities),
+        week.targets.total > 0 ? `${week.targets.done} of ${week.targets.total}` : '',
         r?.version ?? '',
         r?.submitted_at ?? '',
       ]);
@@ -172,7 +199,7 @@ function weeklyTable(overview: GmOverview): ExportTable {
     subtitle: `${overview.filters.from} to ${overview.filters.to} (Africa/Lagos)`,
     headers,
     rows,
-    widths: [8, 8, 10, 8, 6, 6, 5, 5, 6, 6, 6, 6, 6, 6, 10, 12, 12, 12, 12, 10, 12, 5, 9],
+    widths: [8, 8, 10, 8, 6, 6, 4, 5, 5, 6, 6, 6, 6, 6, 5, 10, 12, 5, 10, 10, 10, 10, 12, 12, 6, 5, 9],
   };
 }
 

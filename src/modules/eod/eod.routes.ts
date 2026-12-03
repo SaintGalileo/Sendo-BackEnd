@@ -26,6 +26,7 @@ import {
   guidParam,
   parseReportFilters,
   priorityCreateSchema,
+  priorityRankSchema,
   priorityStatusSchema,
   priorityUpdateSchema,
   reportingDateParam,
@@ -58,6 +59,7 @@ import {
   listMyPublishedPriorities,
   listPriorityEvents,
   listPrioritiesForGm,
+  rankPriorities,
   updateOwnPriorityStatus,
   updatePriority,
 } from './services/gmPriority.service';
@@ -157,7 +159,13 @@ eodRouter.get(
         to,
         windowDays: PULSE_WINDOW_DAYS,
         pulses,
-        coverage: computeCoverage(from, to, new Set(pulses.map((p) => p.report_date)), now),
+        coverage: computeCoverage(
+          from,
+          to,
+          new Set(pulses.map((p) => p.report_date)),
+          now,
+          new Set(pulses.filter((p) => p.submitted_late).map((p) => p.report_date)),
+        ),
       },
     });
   }),
@@ -386,6 +394,25 @@ eodRouter.post(
     if (!body.ok) return invalid(res, body.errors);
     const created = await createPriority(ctx.client, body.value);
     res.status(201).json({ success: true, data: created });
+  }),
+);
+
+eodRouter.put(
+  '/gm/priorities/rank',
+  requireGm,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const body = validateWith<{ assignee_id: string; week_start_date: string; ordered_ids: string[] }>(
+      priorityRankSchema,
+      req.body,
+    );
+    if (!body.ok) return invalid(res, body.errors);
+    const ranked = await rankPriorities(ctx.client, {
+      assigneeId: body.value.assignee_id,
+      weekStart: body.value.week_start_date,
+      orderedIds: body.value.ordered_ids,
+    });
+    res.json({ success: true, data: ranked });
   }),
 );
 

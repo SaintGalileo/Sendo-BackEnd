@@ -295,3 +295,63 @@ describe('priority date handling', () => {
     expect(new Date(res.rows[0].deadline_at).toISOString()).toBe('2026-11-27T22:59:00.000Z');
   });
 });
+
+describe('gm_priorities: targets become priorities when they are put in order', () => {
+  let a: string;
+  let b: string;
+  let c: string;
+
+  it('a new item is a plain, unranked target', async () => {
+    a = (await createPriority(teamIds.calabar, 'Target A', true)).rows[0].id;
+    b = (await createPriority(teamIds.calabar, 'Target B', true)).rows[0].id;
+    c = (await createPriority(teamIds.calabar, 'Target C', true)).rows[0].id;
+    await asOwner(db);
+    const res = await db.query<{ priority_rank: number | null }>(
+      `SELECT priority_rank FROM public.gm_priorities WHERE id = ANY($1::uuid[])`,
+      [[a, b, c]],
+    );
+    expect(res.rows.every((r) => r.priority_rank === null)).toBe(true);
+  });
+
+  it('the GM puts them in order, and may clear the order', async () => {
+    await asUser(db, 'gm');
+    await db.query(`UPDATE public.gm_priorities SET priority_rank = 2 WHERE id = $1`, [a]);
+    await db.query(`UPDATE public.gm_priorities SET priority_rank = 1 WHERE id = $1`, [c]);
+    const ordered = await db.query<{ title: string }>(
+      `SELECT title FROM public.gm_priorities WHERE id = ANY($1::uuid[]) AND priority_rank IS NOT NULL ORDER BY priority_rank`,
+      [[a, b, c]],
+    );
+    expect(ordered.rows.map((r) => r.title)).toEqual(['Target C', 'Target A']);
+
+    const cleared = await db.query(`UPDATE public.gm_priorities SET priority_rank = NULL WHERE id = $1`, [a]);
+    expect(cleared.affectedRows).toBe(1);
+  });
+
+  it('a rank outside 1 to 100 is refused', async () => {
+    await asUser(db, 'gm');
+    await expect(db.query(`UPDATE public.gm_priorities SET priority_rank = 0 WHERE id = $1`, [a])).rejects.toThrow(
+      /gm_priorities_rank_range/,
+    );
+    await expect(db.query(`UPDATE public.gm_priorities SET priority_rank = 101 WHERE id = $1`, [a])).rejects.toThrow(
+      /gm_priorities_rank_range/,
+    );
+  });
+
+  it('the assignee cannot change the order, only the status', async () => {
+    await asUser(db, 'calabar');
+    await expect(db.query(`UPDATE public.gm_priorities SET priority_rank = 1 WHERE id = $1`, [b])).rejects.toThrow(
+      /may only update the status/,
+    );
+    const status = await db.query(`UPDATE public.gm_priorities SET status = 'in_progress' WHERE id = $1`, [b]);
+    expect(status.affectedRows).toBe(1);
+  });
+
+  it('the assignee can read the rank of their own published items', async () => {
+    await asUser(db, 'calabar');
+    const res = await db.query<{ priority_rank: number | null }>(
+      `SELECT priority_rank FROM public.gm_priorities WHERE id = $1`,
+      [c],
+    );
+    expect(res.rows[0].priority_rank).toBe(1);
+  });
+});

@@ -12,11 +12,14 @@ import Joi from 'joi';
 import {
   CITIES,
   MAX_COUNT,
+  MAX_DAILY_ENGINEER_TEXT,
+  MAX_DAILY_ISSUES_TEXT,
   MAX_REPORT_RANGE_DAYS,
   MAX_WEEKLY_COUNT,
   NONE_TEXT,
   PRIORITY_STATUSES,
   PULSE_ROLES,
+  TASK_STATUSES,
   WEEKLY_STATUSES,
 } from './eod.constants';
 import { isCalendarDate, isMonday, isReportingDay, saturdayOf } from './lagosTime';
@@ -48,31 +51,54 @@ export const cityAdminPulseSchema = Joi.object({
   merchants_signed_up: dailyCount.required(),
   couriers_contacted: dailyCount.required(),
   couriers_recruited: dailyCount.required(),
-  issues_faced: dailyText(2000),
+  issues_faced: dailyText(MAX_DAILY_ISSUES_TEXT),
 });
 
 export const engineerPulseSchema = Joi.object({
-  worked_on: requiredText(2000).required(),
-  challenges: dailyText(2000),
+  worked_on: requiredText(MAX_DAILY_ENGINEER_TEXT).required(),
+  challenges: dailyText(MAX_DAILY_ENGINEER_TEXT),
 });
+
+const BLOCKED_NEEDS_REASON = 'A blocked task needs a one-line reason.';
 
 const taskStatusSchema = Joi.object({
   title: requiredText(200).required(),
-  status: Joi.string().valid(...PRIORITY_STATUSES).required(),
-  note: optionalText(500),
+  status: Joi.string().valid(...TASK_STATUSES).required(),
+  // A blocked task must say why. Other statuses may carry an optional note.
+  note: Joi.when('status', {
+    is: 'blocked',
+    then: requiredText(500)
+      .required()
+      .messages({
+        'any.required': BLOCKED_NEEDS_REASON,
+        'string.empty': BLOCKED_NEEDS_REASON,
+        'string.min': BLOCKED_NEEDS_REASON,
+        'string.base': BLOCKED_NEEDS_REASON,
+      }),
+    otherwise: optionalText(500),
+  }),
+});
+
+const weeklyIssueSchema = Joi.object({
+  text: requiredText(MAX_DAILY_ISSUES_TEXT).required(),
+  recurring: Joi.boolean().strict().default(false),
 });
 
 export const cityAdminWeeklySchema = Joi.object({
   version: Joi.number().integer().min(1).strict(),
   status: Joi.string().valid(...WEEKLY_STATUSES).default('draft'),
-  couriers_verified: weeklyCount.empty('').allow(null).default(null),
   instagram_post_count: weeklyCount.empty('').allow(null).default(null),
   instagram_links: Joi.array()
     .items(Joi.string().trim().uri({ scheme: ['http', 'https'] }).max(500))
     .max(50)
     .default([]),
+  // Issues faced this week. `recurring` marks an issue that was already flagged earlier in the week.
+  weekly_issues: Joi.array().items(weeklyIssueSchema).max(30).default([]),
+  what_i_tried: optionalText(4000),
+  what_worked: optionalText(4000),
+  what_did_not_work: optionalText(4000),
   slowed_progress: optionalText(4000),
-  tried_worked_failed: optionalText(4000),
+  // Targets and priorities for the new week.
   next_week_priorities: optionalText(4000),
 });
 
@@ -105,7 +131,16 @@ export const priorityUpdateSchema = Joi.object({
   deadline_time: Joi.string().pattern(TIME_PATTERN),
   status: Joi.string().valid(...PRIORITY_STATUSES),
   is_published: Joi.boolean(),
+  // null makes it a plain, unordered target again. 1 is the top priority.
+  priority_rank: Joi.number().integer().min(1).max(100).strict().allow(null),
 }).min(1);
+
+/** Puts a person's targets for a week in order (first = top priority). An empty list clears the order. */
+export const priorityRankSchema = Joi.object({
+  assignee_id: guid.required(),
+  week_start_date: weekStartDate.required(),
+  ordered_ids: Joi.array().items(guid).max(100).required(),
+});
 
 export const priorityStatusSchema = Joi.object({
   status: Joi.string().valid(...PRIORITY_STATUSES).required(),
