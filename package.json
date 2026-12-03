@@ -10,6 +10,7 @@
         "seed:admin": "ts-node --transpile-only src/scripts/seed_admin.ts",
         "seed:test-admin": "ts-node --transpile-only src/scripts/seed_test_admin.ts",
         "seed:team": "ts-node --transpile-only src/scripts/seed_team_members.ts",
+        "backfill:calabar": "ts-node --transpile-only src/scripts/backfill_cross_river_calabar.ts",
         "test": "vitest run",
         "test:watch": "vitest",
         "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json"

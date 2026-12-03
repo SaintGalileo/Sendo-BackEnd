@@ -31,6 +31,7 @@ import {
     AdminStoreEmployeesController,
 } from './admin.store-employees.controller';
 import { AdminUtilityController } from './admin.utility.controller';
+import { AdminServiceLocationsController } from './admin.service-locations.controller';
 
 const router = Router();
 const ordersCtrl = new AdminOrdersController();
@@ -61,6 +62,7 @@ const rentalCtrl = new AdminRentalController();
 const storeEmployeesCtrl = new AdminStoreEmployeesController();
 const auditCtrl = new AdminAuditController();
 const utilityCtrl = new AdminUtilityController();
+const serviceLocationsCtrl = new AdminServiceLocationsController();
 
 // All admin routes require authentication + admin (or super_admin) role.
 // Super-admins often carry primary role `super_admin` with `roles: ['admin','super_admin']`.
@@ -311,6 +313,12 @@ router.get('/zones', zonesCtrl.listZones);
 router.post('/zones', requireSuperAdmin, zonesCtrl.createZone);
 router.put('/zones/:id', requireSuperAdmin, zonesCtrl.updateZone);
 router.delete('/zones/:id', requireSuperAdmin, zonesCtrl.deleteZone);
+
+// ── Service Locations (served states & cities for user app) ──
+router.get('/service-locations', serviceLocationsCtrl.list);
+router.post('/service-locations', serviceLocationsCtrl.create);
+router.put('/service-locations/:id', serviceLocationsCtrl.update);
+router.delete('/service-locations/:id', serviceLocationsCtrl.remove);
 
 // ── Delivery ──
 router.get('/delivery/configuration', deliveryCtrl.getDeliveryConfig);
