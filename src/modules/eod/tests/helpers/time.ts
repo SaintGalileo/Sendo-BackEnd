@@ -4,10 +4,16 @@
  * checks that both agree on the boundaries.
  */
 
-const LAGOS_OFFSET_MS = 60 * 60 * 1000;
+/**
+ * The pinned "today" for database tests (a Wednesday). The database clock is overridden to this
+ * date in helpers/db.ts so windows are deterministic. It is chosen so that every window the tests
+ * reach (14 days back for pulses, 2 weeks back for weekly reports) stays on or after the launch
+ * floor of 2 December 2026. The real clock must not decide which rows are valid.
+ */
+export const TEST_TODAY = '2026-12-23';
 
-export function lagosToday(nowMs: number = Date.now()): string {
-  return new Date(nowMs + LAGOS_OFFSET_MS).toISOString().slice(0, 10);
+export function lagosToday(): string {
+  return TEST_TODAY;
 }
 
 export function addDays(date: string, days: number): string {

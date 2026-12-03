@@ -4,7 +4,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { PulseRole, WEEKLY_WINDOW_WEEKS } from '../eod.constants';
+import { EARLIEST_REPORT_DATE, PulseRole, WEEKLY_WINDOW_WEEKS } from '../eod.constants';
 import { EodHttpError, toEodError } from '../eod.errors';
 import { computeCoverage, weeklyDisplayStatus, WeeklyDisplayStatus } from '../coverage';
 import {
@@ -42,23 +42,40 @@ export interface WeeklyReport {
 
 const WEEKLY_COLUMNS = '*';
 
-export function assertWeekAllowed(weekStart: string, now: Date): void {
-  if (!isMonday(weekStart)) {
-    throw new EodHttpError(422, 'The reporting week must start on a Monday.');
-  }
+/**
+ * Returns the reason a week cannot be recorded, or null when it can. The GM skips only the 8-week
+ * window; the launch floor and the future-week rule apply to everyone. The database enforces the same rules.
+ */
+export function weekProblem(weekStart: string, now: Date, options: { gm?: boolean } = {}): string | null {
+  if (!isMonday(weekStart)) return 'The reporting week must start on a Monday.';
+  if (sundayOf(weekStart) < EARLIEST_REPORT_DATE) return 'Reports can be recorded from 2 December 2026.';
   const currentMonday = mondayOf(lagosDateOf(now));
-  if (weekStart > currentMonday) {
-    throw new EodHttpError(422, 'You cannot submit a report for a future week.');
+  if (weekStart > currentMonday) return 'You cannot submit a report for a future week.';
+  if (!options.gm && weekStart < addCalendarDays(currentMonday, -7 * WEEKLY_WINDOW_WEEKS)) {
+    return `Weekly reports can be recorded up to ${WEEKLY_WINDOW_WEEKS} weeks back.`;
   }
-  if (weekStart < addCalendarDays(currentMonday, -7 * WEEKLY_WINDOW_WEEKS)) {
-    throw new EodHttpError(422, `Weekly reports can be recorded up to ${WEEKLY_WINDOW_WEEKS} weeks back.`);
-  }
+  return null;
 }
 
-export async function getOwnWeeklyReport(client: SupabaseClient, weekStart: string): Promise<WeeklyReport | null> {
+/**
+ * Throws when a week cannot be recorded. The GM may act on any week from the launch floor onwards
+ * (no 8-week window), but never on a future week. The database enforces the same rules.
+ */
+export function assertWeekAllowed(weekStart: string, now: Date, options: { gm?: boolean } = {}): void {
+  const problem = weekProblem(weekStart, now, options);
+  if (problem) throw new EodHttpError(422, problem);
+}
+
+/** One user's report for one week. The explicit user filter matters for the GM, who can read every row. */
+export async function getWeeklyReportForUser(
+  client: SupabaseClient,
+  userId: string,
+  weekStart: string,
+): Promise<WeeklyReport | null> {
   const { data, error } = await client
     .from('weekly_reports')
     .select(WEEKLY_COLUMNS)
+    .eq('user_id', userId)
     .eq('week_start_date', weekStart)
     .maybeSingle();
   if (error) throw toEodError(error);
@@ -78,7 +95,7 @@ export async function saveOwnWeeklyReport(
     expectedVersion?: number;
   },
 ): Promise<WeeklyReport> {
-  const existing = await getOwnWeeklyReport(client, args.weekStart);
+  const existing = await getWeeklyReportForUser(client, args.userId, args.weekStart);
 
   if (existing && args.expectedVersion === undefined) {
     throw new EodHttpError(422, 'Send the current version number to update this report.', {
@@ -171,7 +188,7 @@ export async function buildOwnWeeklyView(
   const today = lagosDateOf(now);
 
   const [report, pulses, rollupRes] = await Promise.all([
-    getOwnWeeklyReport(client, args.weekStart),
+    getWeeklyReportForUser(client, args.userId, args.weekStart),
     listOwnPulses(client, args.weekStart, weekEnd),
     client
       .from('eod_pulse_week_rollups')

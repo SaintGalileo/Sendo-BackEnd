@@ -17,6 +17,7 @@ vi.hoisted(() => {
 const state = vi.hoisted(() => ({
   team: null as null | Record<string, unknown>,
   isGm: false,
+  isReader: false,
   writes: [] as Array<{ table: string; method: string; payload: unknown }>,
 }));
 
@@ -56,7 +57,11 @@ vi.mock('../scopedSupabase', () => {
     EodConfigError,
     createUserScopedClient: () => ({
       from: (table: string) => builder(table),
-      rpc: async (name: string) => ({ data: name === 'is_gm' ? state.isGm : null, error: null }),
+      // A GM is also a reader (super admin with full read access). A reader need not be the GM.
+      rpc: async (name: string) => ({
+        data: name === 'is_gm' ? state.isGm : name === 'is_eod_reader' ? state.isGm || state.isReader : null,
+        error: null,
+      }),
     }),
   };
 });
@@ -75,9 +80,13 @@ const PRIORITY_ID = '00000000-0000-4000-8000-000000000301';
 function sign(payload: Record<string, unknown>): string {
   return jwt.sign(payload, 'api-test-secret');
 }
+const UID_CEO = '00000000-0000-4000-8000-000000000104';
+
 const tokens = {
   admin: () => sign({ id: UID_ADMIN, role: 'admin', roles: ['admin'] }),
   gm: () => sign({ id: UID_GM, role: 'super_admin', roles: ['super_admin', 'admin'] }),
+  /** Super admin who is neither the GM nor on the roster (for example the CEO or CTO). */
+  reader: () => sign({ id: UID_CEO, role: 'super_admin', roles: ['super_admin', 'admin'] }),
   uyo: () => sign({ id: UID_UYO, role: 'admin', roles: ['admin'] }),
 };
 
@@ -126,6 +135,7 @@ afterAll(async () => {
 beforeEach(() => {
   state.team = null;
   state.isGm = false;
+  state.isReader = false;
   state.writes.length = 0;
 });
 
@@ -177,6 +187,7 @@ describe('authentication and roles', () => {
 
   it('returns 403 for a super_admin token when the database says the user is not GM', async () => {
     state.isGm = false;
+  state.isReader = false;
     const res = await call('GET', '/eod/gm/home', { token: tokens.gm() });
     expect(res.status).toBe(403);
   });
@@ -302,5 +313,70 @@ describe('GM export', () => {
     expect(badFormat.status).toBe(400);
     const tooLong = await call('GET', '/eod/gm/export?from=2025-01-06&to=2026-12-05', { token: tokens.gm() });
     expect(tooLong.status).toBe(400);
+  });
+});
+
+describe('super-admin read access and GM-only writes', () => {
+  it('a super admin who is not the GM reads the GM views', async () => {
+    state.isReader = true;
+    const res = await call('GET', '/eod/gm/team', { token: tokens.reader() });
+    expect(res.status).toBe(200);
+    expect(res.json.success).toBe(true);
+  });
+
+  it('a super admin who is not the GM cannot write priorities, the roster or employee reports', async () => {
+    state.isReader = true;
+    const post = await call('POST', '/eod/gm/priorities', { token: tokens.reader(), body: {} });
+    expect(post.status).toBe(403);
+    const roster = await call('PUT', `/eod/gm/team/${UID_UYO}`, { token: tokens.reader(), body: {} });
+    expect(roster.status).toBe(403);
+    const edit = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${recentReportingDay()}`, {
+      token: tokens.reader(),
+      body: VALID_CITY_ADMIN_PULSE,
+    });
+    expect(edit.status).toBe(403);
+    expect(state.writes).toHaveLength(0);
+  });
+
+  it('an ordinary admin cannot read the GM views, even if a reader flag were set', async () => {
+    state.isReader = true;
+    const res = await call('GET', '/eod/gm/overview', { token: tokens.admin() });
+    expect(res.status).toBe(403);
+  });
+
+  it('the GM corrects a roster member pulse, and the write is attributed to that member', async () => {
+    state.isGm = true;
+    state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
+    const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${recentReportingDay()}`, {
+      token: tokens.gm(),
+      body: VALID_CITY_ADMIN_PULSE,
+    });
+    expect(res.status).toBe(200);
+    const write = state.writes.find((w) => w.table === 'daily_pulses');
+    expect(write?.method).toBe('upsert');
+    expect(write?.payload).toMatchObject({ user_id: UID_UYO, merchants_contacted: 5 });
+  });
+
+  it('the GM edit route refuses a date before the launch floor (2 December 2026)', async () => {
+    state.isGm = true;
+    state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
+    const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/2026-11-30`, {
+      token: tokens.gm(),
+      body: VALID_CITY_ADMIN_PULSE,
+    });
+    expect(res.status).toBe(422);
+    expect(res.json.message).toMatch(/2 December 2026/);
+    expect(state.writes).toHaveLength(0);
+  });
+
+  it('the GM edit route returns 404 for a user who is not on the roster', async () => {
+    state.isGm = true;
+    state.team = null;
+    const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${recentReportingDay()}`, {
+      token: tokens.gm(),
+      body: VALID_CITY_ADMIN_PULSE,
+    });
+    expect(res.status).toBe(404);
+    expect(state.writes).toHaveLength(0);
   });
 });

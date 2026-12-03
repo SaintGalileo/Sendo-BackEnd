@@ -12,6 +12,7 @@ import {
   eodContext,
   getEod,
   handle,
+  requireEodReader,
   requireGm,
   requireTeamMember,
   TeamMemberRecord,
@@ -33,13 +34,14 @@ import {
   weekStartParam,
 } from './eod.validation';
 import { PULSE_WINDOW_DAYS } from './eod.constants';
+import { loadRosterMember } from './services/gmEdit.service';
 import { lagosDateOf } from './lagosTime';
 import { lastDaysWindow, computeCoverage, priorityTiming } from './coverage';
 import {
   assertReportingDateAllowed,
   CityAdminPulseValues,
   EngineerPulseValues,
-  getOwnPulse,
+  getPulseForUser,
   listOwnPulses,
   pulseDateProblem,
   upsertOwnPulse,
@@ -47,6 +49,8 @@ import {
 import {
   assertWeekAllowed,
   buildOwnWeeklyView,
+  weekProblem,
+  getWeeklyReportForUser,
   saveOwnWeeklyReport,
 } from './services/weeklyReport.service';
 import {
@@ -107,10 +111,13 @@ eodRouter.get(
       .maybeSingle();
     if (teamResult.error) throw teamResult.error;
 
-    const gmResult = ctx.roles.includes('super_admin')
-      ? await ctx.client.rpc('is_gm')
-      : { data: false, error: null };
+    const isSuperAdmin = ctx.roles.includes('super_admin');
+    const [gmResult, readerResult] = await Promise.all([
+      isSuperAdmin ? ctx.client.rpc('is_gm') : Promise.resolve({ data: false, error: null }),
+      isSuperAdmin ? ctx.client.rpc('is_eod_reader') : Promise.resolve({ data: false, error: null }),
+    ]);
     if (gmResult.error) throw gmResult.error;
+    if (readerResult.error) throw readerResult.error;
 
     const team = teamResult.data as TeamMemberRecord | null;
     res.json({
@@ -120,6 +127,7 @@ eodRouter.get(
         today: lagosDateOf(new Date()),
         teamMember: team && team.active ? team : null,
         isGm: gmResult.data === true,
+        isReader: readerResult.data === true,
       },
     });
   }),
@@ -164,7 +172,7 @@ eodRouter.get(
     if (!date.ok) return invalid(res, date.errors);
 
     const now = new Date();
-    const pulse = await getOwnPulse(ctx.client, date.value);
+    const pulse = await getPulseForUser(ctx.client, ctx.userId, date.value);
     res.json({
       success: true,
       data: {
@@ -286,10 +294,10 @@ eodRouter.patch(
 );
 
 // ---------------------------------------------------------------------------------------------
-// GM only. requireGm checks the super_admin claim and the database's is_gm().
+// Super-admin read access (GM, Engineer, CEO, CTO). Writes below add requireGm on top of this.
 // ---------------------------------------------------------------------------------------------
 
-eodRouter.use('/gm', requireGm);
+eodRouter.use('/gm', requireEodReader);
 
 eodRouter.get(
   '/gm/home',
@@ -337,6 +345,7 @@ eodRouter.get(
 
 eodRouter.put(
   '/gm/team/:userId',
+  requireGm,
   handle(async (req, res) => {
     const ctx = getEod(res);
     const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
@@ -370,6 +379,7 @@ eodRouter.get(
 
 eodRouter.post(
   '/gm/priorities',
+  requireGm,
   handle(async (req, res) => {
     const ctx = getEod(res);
     const body = validateWith<Parameters<typeof createPriority>[1]>(priorityCreateSchema, req.body);
@@ -381,6 +391,7 @@ eodRouter.post(
 
 eodRouter.patch(
   '/gm/priorities/:id',
+  requireGm,
   handle(async (req, res) => {
     const ctx = getEod(res);
     const id = validateWith<string>(guidParam, paramOf(req, 'id'));
@@ -441,5 +452,115 @@ eodRouter.get(
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${stem}.pdf"`);
     res.send(pdf);
+  }),
+);
+// ---------------------------------------------------------------------------------------------
+// GM: view and correct any roster member's employee report (migration 0009). Reads need super-admin
+// access; writes need the GM. The database enforces both, and the floor and window rules are checked here too.
+// ---------------------------------------------------------------------------------------------
+
+eodRouter.get(
+  '/gm/people/:userId/pulses/:date',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
+    if (!userId.ok) return invalid(res, userId.errors);
+    const date = validateWith<string>(reportingDateParam, paramOf(req, 'date'));
+    if (!date.ok) return invalid(res, date.errors);
+
+    const member = await loadRosterMember(ctx.client, userId.value);
+    if (!member) throw new EodHttpError(404, 'That person is not on the EOD roster.');
+    const now = new Date();
+    const pulse = await getPulseForUser(ctx.client, userId.value, date.value);
+    res.json({
+      success: true,
+      data: {
+        member,
+        reportDate: date.value,
+        pulse,
+        editableReason: pulseDateProblem(date.value, now, { gm: true }),
+      },
+    });
+  }),
+);
+
+eodRouter.put(
+  '/gm/people/:userId/pulses/:date',
+  requireGm,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
+    if (!userId.ok) return invalid(res, userId.errors);
+    const date = validateWith<string>(reportingDateParam, paramOf(req, 'date'));
+    if (!date.ok) return invalid(res, date.errors);
+
+    const member = await loadRosterMember(ctx.client, userId.value);
+    if (!member || !member.active) throw new EodHttpError(404, 'That person is not an active EOD team member.');
+    const schema = member.pulse_role === 'city_admin' ? cityAdminPulseSchema : engineerPulseSchema;
+    const body = validateWith<CityAdminPulseValues | EngineerPulseValues>(schema, req.body);
+    if (!body.ok) return invalid(res, body.errors);
+
+    assertReportingDateAllowed(date.value, new Date(), { gm: true });
+    const pulse = await upsertOwnPulse(ctx.client, {
+      userId: userId.value,
+      reportDate: date.value,
+      values: body.value,
+    });
+    res.json({ success: true, data: pulse });
+  }),
+);
+
+eodRouter.get(
+  '/gm/people/:userId/weekly/:weekStart',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
+    if (!userId.ok) return invalid(res, userId.errors);
+    const week = validateWith<string>(weekStartParam, paramOf(req, 'weekStart'));
+    if (!week.ok) return invalid(res, week.errors);
+
+    const member = await loadRosterMember(ctx.client, userId.value);
+    if (!member) throw new EodHttpError(404, 'That person is not on the EOD roster.');
+    const report = await getWeeklyReportForUser(ctx.client, userId.value, week.value);
+    res.json({
+      success: true,
+      data: {
+        member,
+        weekStart: week.value,
+        report,
+        editableReason: weekProblem(week.value, new Date(), { gm: true }),
+      },
+    });
+  }),
+);
+
+eodRouter.put(
+  '/gm/people/:userId/weekly/:weekStart',
+  requireGm,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
+    if (!userId.ok) return invalid(res, userId.errors);
+    const week = validateWith<string>(weekStartParam, paramOf(req, 'weekStart'));
+    if (!week.ok) return invalid(res, week.errors);
+
+    const member = await loadRosterMember(ctx.client, userId.value);
+    if (!member || !member.active) throw new EodHttpError(404, 'That person is not an active EOD team member.');
+    const schema = member.pulse_role === 'city_admin' ? cityAdminWeeklySchema : engineerWeeklySchema;
+    const body = validateWith<Record<string, unknown> & { version?: number; status: 'draft' | 'submitted' }>(
+      schema,
+      req.body,
+    );
+    if (!body.ok) return invalid(res, body.errors);
+
+    assertWeekAllowed(week.value, new Date(), { gm: true });
+    const { version, ...fields } = body.value;
+    const report = await saveOwnWeeklyReport(ctx.client, {
+      userId: userId.value,
+      weekStart: week.value,
+      fields,
+      expectedVersion: version,
+    });
+    res.json({ success: true, data: report });
   }),
 );

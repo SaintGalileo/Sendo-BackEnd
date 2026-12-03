@@ -125,8 +125,24 @@ export const requireTeamMember = guard(async (_req, res) => {
 });
 
 /**
- * GM access requires the super_admin claim in the verified token and the database's own is_gm()
- * answer. Both must agree, so a stale token alone is not enough.
+ * Read access to EOD data (GM, Engineer, CEO, CTO). Requires the super_admin claim and the
+ * database's is_eod_reader() answer. Both must agree, so a stale token alone is not enough.
+ */
+export const requireEodReader = guard(async (_req, res) => {
+  const ctx = getEod(res);
+  if (!ctx.roles.includes('super_admin')) {
+    throw new EodHttpError(403, 'EOD reporting is restricted to super admins.');
+  }
+  const { data, error } = await ctx.client.rpc('is_eod_reader');
+  if (error) throw toEodError(error);
+  if (data !== true) {
+    throw new EodHttpError(403, 'EOD reporting is restricted to super admins.');
+  }
+});
+
+/**
+ * Write access to GM-only actions (priorities, roster, employee report edits). Requires the
+ * super_admin claim and the database's own is_gm() answer. Both must agree.
  */
 export const requireGm = guard(async (_req, res) => {
   const ctx = getEod(res);

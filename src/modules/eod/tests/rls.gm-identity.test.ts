@@ -33,7 +33,7 @@ describe('is_gm(): the Emperor is GM and nobody else is, even if they are super 
     expect(await isGm(db)).toBe(false);
   });
 
-  it('a super admin cannot read GM-only data or call the GM reporting function', async () => {
+  it('a super admin can read EOD data but cannot create GM priorities (writes stay with the GM)', async () => {
     await asUser(db, 'engineer');
     await expect(
       db.query(
@@ -43,9 +43,9 @@ describe('is_gm(): the Emperor is GM and nobody else is, even if they are super 
       ),
     ).rejects.toThrow(/Only the GM can create priorities|row-level security/);
 
-    await expect(
-      db.query(`SELECT public.eod_orders_completed('Uyo', current_date, current_date)`),
-    ).rejects.toThrow(/42501|permission|not allowed|not permitted|City/i);
+    // Full read access for every super admin (see rls.super-admin-read.test.ts).
+    const res = await db.query<{ n: number }>(`SELECT public.eod_orders_completed('Uyo', current_date, current_date) AS n`);
+    expect(res.rows[0].n).toBeGreaterThanOrEqual(0);
   });
 
   it('the Emperor email match ignores case', async () => {

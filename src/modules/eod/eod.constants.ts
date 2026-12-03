@@ -29,3 +29,10 @@ export const MAX_COUNT = 100000;
 export const MAX_WEEKLY_COUNT = 1000;
 export const NONE_TEXT = 'None';
 export const MAX_REPORT_RANGE_DAYS = 366;
+
+/**
+ * Launch floor: no report may be dated before this day (Lagos). A daily pulse is dated by its
+ * reporting day. A weekly report is due on its Sunday, so its Sunday must be on or after this day.
+ * Mirrored by database CHECK constraints.
+ */
+export const EARLIEST_REPORT_DATE = '2026-12-02';

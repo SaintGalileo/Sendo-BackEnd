@@ -4,7 +4,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { PulseRole, PULSE_WINDOW_DAYS } from '../eod.constants';
+import { EARLIEST_REPORT_DATE, PulseRole, PULSE_WINDOW_DAYS } from '../eod.constants';
 import { EodHttpError, toEodError } from '../eod.errors';
 import { addCalendarDays, isReportingDay, lagosDateOf } from '../lagosTime';
 
@@ -28,27 +28,38 @@ export interface DailyPulse {
   updated_at: string;
 }
 
-/** Returns the reason a pulse date cannot be recorded, or null when it can. */
-export function pulseDateProblem(reportDate: string, now: Date): string | null {
+/**
+ * Returns the reason a pulse date cannot be recorded, or null when it can.
+ * The GM may act on any date from the launch floor onwards (no 14-day window), but never on a
+ * future date or a Sunday. The database enforces the same rules.
+ */
+export function pulseDateProblem(reportDate: string, now: Date, options: { gm?: boolean } = {}): string | null {
   const today = lagosDateOf(now);
   if (!isReportingDay(reportDate)) return 'Reporting day must be Monday to Saturday.';
+  if (reportDate < EARLIEST_REPORT_DATE) return 'Reports can be recorded from 2 December 2026.';
   if (reportDate > today) return 'You cannot submit a pulse for a future date.';
-  if (reportDate < addCalendarDays(today, -PULSE_WINDOW_DAYS)) {
+  if (!options.gm && reportDate < addCalendarDays(today, -PULSE_WINDOW_DAYS)) {
     return `Pulses can be recorded up to ${PULSE_WINDOW_DAYS} days back.`;
   }
   return null;
 }
 
 /** Rejects dates the database would reject, with a clear message and no database round trip. */
-export function assertReportingDateAllowed(reportDate: string, now: Date): void {
-  const problem = pulseDateProblem(reportDate, now);
+export function assertReportingDateAllowed(reportDate: string, now: Date, options: { gm?: boolean } = {}): void {
+  const problem = pulseDateProblem(reportDate, now, options);
   if (problem) throw new EodHttpError(422, problem);
 }
 
-export async function getOwnPulse(client: SupabaseClient, reportDate: string): Promise<DailyPulse | null> {
+/** One user's pulse for one date. The explicit user filter matters for the GM, who can read every row. */
+export async function getPulseForUser(
+  client: SupabaseClient,
+  userId: string,
+  reportDate: string,
+): Promise<DailyPulse | null> {
   const { data, error } = await client
     .from('daily_pulses')
     .select(PULSE_COLUMNS)
+    .eq('user_id', userId)
     .eq('report_date', reportDate)
     .maybeSingle();
   if (error) throw toEodError(error);

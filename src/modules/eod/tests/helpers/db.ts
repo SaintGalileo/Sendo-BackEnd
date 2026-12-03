@@ -17,6 +17,8 @@ import { PGlite } from '@electric-sql/pglite';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
+import { TEST_TODAY } from './time';
+
 export const MIGRATIONS_DIR = path.resolve(process.cwd(), 'supabase', 'migrations');
 const EOD_MIGRATION_PATTERN = /^\d{12}_eod_[a-z_]+\.sql$/;
 
@@ -27,6 +29,7 @@ export const USERS = {
   engineer: '00000000-0000-4000-8000-000000000004',
   outsider: '00000000-0000-4000-8000-000000000005',
   inactiveCalabar: '00000000-0000-4000-8000-000000000006',
+  ceo: '00000000-0000-4000-8000-000000000007',
 } as const;
 
 export type UserKey = keyof typeof USERS;
@@ -85,7 +88,9 @@ INSERT INTO public.users (id, email, first_name, is_admin, is_super_admin) VALUE
   -- The Engineer is a super admin (for the admin console) but must NOT get GM access.
   ('${USERS.engineer}', 'engineer@example.test', 'Engineer', true, true),
   ('${USERS.outsider}', 'outsider@example.test', 'Outsider', true, false),
-  ('${USERS.inactiveCalabar}', 'inactive@example.test', 'Inactive', true, false);
+  ('${USERS.inactiveCalabar}', 'inactive@example.test', 'Inactive', true, false),
+  -- The CEO and CTO are super admins with no roster entry: full read access, no writes.
+  ('${USERS.ceo}', 'ceo@example.test', 'CEO', true, true);
 
 INSERT INTO public.team_members (user_id, pulse_role, city, display_name, active) VALUES
   ('${USERS.uyo}', 'city_admin', 'Uyo', 'City Admin, Uyo', true),
@@ -122,6 +127,12 @@ export async function createEodDatabase(): Promise<EodDatabase> {
   for (const file of eodMigrationFiles()) {
     await db.exec(readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
   }
+  // Pin the database's Lagos "today" so window rules are deterministic (see TEST_TODAY).
+  await db.exec(`
+    CREATE OR REPLACE FUNCTION public.eod_lagos_today() RETURNS date
+    LANGUAGE sql STABLE SET search_path = pg_catalog
+    AS $$ SELECT DATE '${TEST_TODAY}' $$;
+  `);
 
   const after = await listPublicTables(db);
   await db.exec(ROSTER_SQL);

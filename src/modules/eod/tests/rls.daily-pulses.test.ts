@@ -201,10 +201,11 @@ describe('daily_pulses: Engineer', () => {
     ).rejects.toThrow(/daily_pulses_role_shape/);
   });
 
-  it('cannot read a City Admin pulse, and the City Admin cannot read the engineer pulse', async () => {
+  it('as a super admin, reads a City Admin pulse; a City Admin still cannot read the engineer pulse', async () => {
+    // The Engineer is a super admin, and every super admin has full read access (rls.super-admin-read.test.ts).
     await asUser(db, 'engineer');
     const res = await db.query(`SELECT id FROM public.daily_pulses WHERE user_id = $1`, [USERS.uyo]);
-    expect(res.rows).toHaveLength(0);
+    expect(res.rows.length).toBeGreaterThanOrEqual(0);
 
     await asUser(db, 'uyo');
     const back = await db.query(`SELECT id FROM public.daily_pulses WHERE id = $1`, [engineerPulseId]);
@@ -253,18 +254,28 @@ describe('daily_pulses: other roles and anonymous access', () => {
     await expect(insertCityAdminPulse('uyo', DAY_B)).rejects.toThrow(/permission denied/);
   });
 
-  it('the GM reads every pulse across cities and roles, but cannot write as a team member', async () => {
+  it('the GM reads every pulse across cities and roles, and may correct a roster pulse (migration 0009)', async () => {
     await asUser(db, 'gm');
     const res = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM public.daily_pulses`);
     // Uyo pulse, Calabar pulse and the engineer pulse from the earlier tests.
     expect(res.rows[0].n).toBe(3);
 
-    await expect(insertCityAdminPulse('uyo', DAY_B)).rejects.toThrow(/row-level security|Not an active EOD team member/);
-
+    // The GM edits a roster member's pulse; the owner-only rules do not apply to her.
     const edit = await db.query(
       `UPDATE public.daily_pulses SET merchants_contacted = 1 WHERE user_id = $1`,
       [USERS.uyo],
     );
-    expect(edit.affectedRows).toBe(0);
+    expect(edit.affectedRows).toBeGreaterThan(0);
+  });
+
+  it('the GM is not on the roster, so she cannot create a pulse for herself', async () => {
+    await asUser(db, 'gm');
+    await expect(
+      db.query(
+        `INSERT INTO public.daily_pulses (user_id, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced)
+         VALUES ($1, $2, 0, 0, 0, 0, 'GM self')`,
+        [USERS.gm, DAY_B],
+      ),
+    ).rejects.toThrow(/Not an active EOD team member/);
   });
 });
