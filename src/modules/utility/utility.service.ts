@@ -145,7 +145,7 @@ export class UtilityService {
         if (!reason) {
             return {
                 success: false,
-                message: 'A reason / change note is required (min 3 characters)',
+                message: 'A note is required (min 3 characters)',
                 data: null,
             };
         }

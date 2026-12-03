@@ -944,7 +944,7 @@ export class AdminUsersService {
     ) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         if (!isUuid(id)) return { success: false, message: 'Invalid customer id', data: null };
 
@@ -990,7 +990,7 @@ export class AdminUsersService {
     async deleteCustomer(id: string, audit: { actor: AuditActor; reason: string }) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         if (!isUuid(id)) return { success: false, message: 'Invalid customer id', data: null };
 
@@ -1027,7 +1027,7 @@ export class AdminUsersService {
     ) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         if (!isUuid(id)) return { success: false, message: 'Invalid courier id', data: null };
 
@@ -1094,7 +1094,7 @@ export class AdminUsersService {
     async deleteCourier(id: string, audit: { actor: AuditActor; reason: string }) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         if (!isUuid(id)) return { success: false, message: 'Invalid courier id', data: null };
 
@@ -1123,7 +1123,7 @@ export class AdminUsersService {
     async deleteEmployee(id: string, actorId: string, audit: { actor: AuditActor; reason: string }) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         if (id === actorId) {
             return { success: false, message: 'You cannot delete your own account', data: null };

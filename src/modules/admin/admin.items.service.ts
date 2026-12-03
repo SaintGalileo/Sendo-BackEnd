@@ -121,7 +121,7 @@ export class AdminItemsService {
     async createItem(itemData: Record<string, any>, audit?: { actor: AuditActor; reason: string }) {
         const reason = audit ? requireAuditReason(audit.reason) : 'Product created via admin';
         if (audit && !requireAuditReason(audit.reason)) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)' };
+            return { success: false, message: 'A note is required (min 3 characters)' };
         }
         const name = String(itemData?.name || '').trim();
         if (!name) return { success: false, message: 'Name is required' };
@@ -184,7 +184,7 @@ export class AdminItemsService {
     async updateItem(id: string, updates: Record<string, any>, audit?: { actor: AuditActor; reason: string }) {
         const reason = audit ? requireAuditReason(audit.reason) : 'Product updated via admin';
         if (audit && !requireAuditReason(audit.reason)) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)' };
+            return { success: false, message: 'A note is required (min 3 characters)' };
         }
 
         const { data: existing } = await supabase.from('products').select('*').eq('id', id).maybeSingle();
@@ -274,7 +274,7 @@ export class AdminItemsService {
     async deleteItem(id: string, audit?: { actor: AuditActor; reason: string }) {
         const reason = audit ? requireAuditReason(audit.reason) : null;
         if (audit && !reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)' };
+            return { success: false, message: 'A note is required (min 3 characters)' };
         }
 
         const { data: existing } = await supabase.from('products').select('*').eq('id', id).maybeSingle();

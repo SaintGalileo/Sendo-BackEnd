@@ -75,7 +75,7 @@ export class AdminStoresService {
     async createStore(input: CreateStoreInput, audit?: { actor: AuditActor; reason: string }) {
         const reason = audit ? requireAuditReason(audit.reason) : 'Merchant created via admin';
         if (audit && !requireAuditReason(audit.reason)) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
         const name = (input.name || '').trim();
         const type = (input.type || '').trim().toLowerCase();
@@ -492,7 +492,7 @@ export class AdminStoresService {
     ) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
 
         const { data: existing, error: getErr } = await supabase
@@ -595,7 +595,7 @@ export class AdminStoresService {
     async deleteStore(id: string, audit: { actor: AuditActor; reason: string }) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) {
-            return { success: false, message: 'A reason / change note is required (min 3 characters)', data: null };
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
         }
 
         const { data: existing, error: getErr } = await supabase

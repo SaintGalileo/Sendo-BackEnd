@@ -19,6 +19,9 @@ import { reviewRoutes, storeReviewRoutes, courierReviewRoutes } from '../modules
 import adminRoutes from '../modules/admin/admin.routes';
 import utilityRoutes from '../modules/utility/utility.routes';
 import serviceabilityRoutes from '../modules/serviceability/serviceability.routes';
+import { eodRouter } from '../modules/eod/eod.routes';
+import { authMiddleware } from '../common/middleware/auth.middleware';
+import { roleMiddleware } from '../common/middleware/role.middleware';
 
 const router = Router();
 const paymentsController = new PaymentsController();
@@ -66,6 +69,9 @@ router.use('/utility', utilityRoutes);
 
 // Admin Dashboard
 router.use('/admin', adminRoutes);
+
+// EOD Pulse and GM reporting. Admin session required; GM and team gates live in eod.routes.ts.
+router.use('/eod', authMiddleware, roleMiddleware(['admin', 'super_admin']), eodRouter);
 
 router.get('/', (req, res) => {
   res.json({ message: 'API root' });

@@ -1,45 +1,54 @@
 {
-  "name": "sendo-backend",
-  "version": "1.0.0",
-  "description": "SENDO Food Delivery Backend API",
-  "main": "dist/server.js",
-  "scripts": {
-    "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
-    "build": "tsc",
-    "start": "node dist/server.js",
-    "seed:admin": "ts-node --transpile-only src/scripts/seed_admin.ts",
-    "seed:test-admin": "ts-node --transpile-only src/scripts/seed_test_admin.ts"
-  },
-  "keywords": [
-    "sendo",
-    "food-delivery",
-    "express",
-    "supabase",
-    "typescript"
-  ],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
-  "dependencies": {
-    "@supabase/supabase-js": "^2.98.0",
-    "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6",
-    "@types/jsonwebtoken": "^9.0.10",
-    "@types/node": "^25.3.5",
-    "axios": "^1.13.6",
-    "bcrypt": "^6.0.0",
-    "cors": "^2.8.6",
-    "dotenv": "^17.3.1",
-    "express": "^5.2.1",
-    "firebase-admin": "^13.7.0",
-    "joi": "^18.0.2",
-    "jsonwebtoken": "^9.0.3",
-    "resend": "^6.9.4",
-    "socket.io": "^4.8.3",
-    "typescript": "^5.9.3"
-  },
-  "devDependencies": {
-    "@types/bcrypt": "^6.0.0",
-    "ts-node-dev": "^2.0.0"
-  }
+    "name": "sendo-backend",
+    "version": "1.0.0",
+    "description": "SENDO Food Delivery Backend API",
+    "main": "dist/server.js",
+    "scripts": {
+        "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
+        "build": "tsc",
+        "start": "node dist/server.js",
+        "seed:admin": "ts-node --transpile-only src/scripts/seed_admin.ts",
+        "seed:test-admin": "ts-node --transpile-only src/scripts/seed_test_admin.ts",
+        "seed:team": "ts-node --transpile-only src/scripts/seed_team_members.ts",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json"
+    },
+    "keywords": [
+        "sendo",
+        "food-delivery",
+        "express",
+        "supabase",
+        "typescript"
+    ],
+    "author": "",
+    "license": "ISC",
+    "type": "commonjs",
+    "dependencies": {
+        "@supabase/supabase-js": "^2.98.0",
+        "@types/cors": "^2.8.19",
+        "@types/express": "^5.0.6",
+        "@types/jsonwebtoken": "^9.0.10",
+        "@types/node": "^25.3.5",
+        "axios": "^1.13.6",
+        "bcrypt": "^6.0.0",
+        "cors": "^2.8.6",
+        "dejavu-fonts-ttf": "2.37.3",
+        "dotenv": "^17.3.1",
+        "express": "^5.2.1",
+        "firebase-admin": "^13.7.0",
+        "joi": "^18.0.2",
+        "jsonwebtoken": "^9.0.3",
+        "pdfkit": "^0.17.2",
+        "resend": "^6.9.4",
+        "socket.io": "^4.8.3",
+        "typescript": "^5.9.3"
+    },
+    "devDependencies": {
+        "@electric-sql/pglite": "^0.6.1",
+        "@types/bcrypt": "^6.0.0",
+        "@types/pdfkit": "^0.17.7",
+        "ts-node-dev": "^2.0.0",
+        "vitest": "^3.2.7"
+    }
 }
