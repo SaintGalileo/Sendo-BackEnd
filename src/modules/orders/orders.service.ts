@@ -4,7 +4,14 @@ import { CartService } from '../cart/cart.service';
 import { WalletService } from '../payments/wallet.service';
 import { SocketService } from '../notifications/socket.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { BASE_DELIVERY_FEE, locationService, parseLatLng } from './location.service';
+import {
+    BASE_BICYCLE_FEE,
+    BASE_DELIVERY_FEE,
+    DeliveryRideType,
+    locationService,
+    normalizeRideType,
+    parseLatLng,
+} from './location.service';
 import { MerchantEarningsService } from '../merchant/earnings.service';
 import { UtilityService } from '../utility/utility.service';
 import { SurgeService } from '../utility/surge.service';
@@ -28,6 +35,7 @@ const DELIVERY_QUOTE_CACHE_TTL_MS = 10 * 60 * 1000;
 export type DeliveryFeeEstimate = {
     fee: number;
     currency: string;
+    ride_type: DeliveryRideType;
     base_fee: number;
     surge: { flat: number; percent: number; score: number; reasons: string[] };
     pickup_distance_km: number;
@@ -35,6 +43,10 @@ export type DeliveryFeeEstimate = {
     total_distance_km: number;
     estimated_courier_earning: number;
     includes_courier_pickup_distance: boolean;
+    rides: {
+        bike: { fee: number; estimated_courier_earning: number };
+        bicycle: { fee: number; estimated_courier_earning: number };
+    };
 };
 
 export class OrdersService {
@@ -178,12 +190,13 @@ export class OrdersService {
             };
         });
 
+        const rideType = normalizeRideType(data.rideType || data.ride_type || data.vehicleType);
         let deliveryFee = 0;
         let deliveryEstimate: DeliveryFeeEstimate | null = null;
         let usedCachedQuote = false;
         const quoteCacheKey =
             fulfillmentType === 'delivery' && data.addressId
-                ? `${userId}:${merchantId}:${data.addressId}`
+                ? `${userId}:${merchantId}:${data.addressId}:${rideType}`
                 : null;
         let addressId: string | null = null;
         // DB still has NOT NULL on delivery_address — for pickup, snapshot store location
@@ -200,9 +213,12 @@ export class OrdersService {
                 .from('addresses')
                 .select('address, latitude, longitude')
                 .eq('id', data.addressId)
+                .eq('user_id', userId)
                 .single();
 
-            if (addressError || !address) throw new Error('Delivery address not found');
+            if (addressError || !address || !String(address.address || '').trim()) {
+                throw new Error('Delivery address not found');
+            }
 
             const cachedQuote = quoteCacheKey ? this.deliveryQuoteCache.get(quoteCacheKey) : undefined;
             if (cachedQuote && cachedQuote.expiresAt > Date.now()) {
@@ -210,7 +226,7 @@ export class OrdersService {
                 usedCachedQuote = true;
             } else {
                 if (quoteCacheKey) this.deliveryQuoteCache.delete(quoteCacheKey);
-                deliveryEstimate = await this.getDeliveryFeeEstimate(merchantId, data.addressId, userId);
+                deliveryEstimate = await this.getDeliveryFeeEstimate(merchantId, data.addressId, userId, rideType);
             }
 
             deliveryFee = deliveryEstimate.fee;
@@ -244,6 +260,7 @@ export class OrdersService {
                         null,
                         merchantPoint,
                         customerPoint,
+                        { rideType },
                     );
                     const dropoffMinFee = surgeService.applySurge(dropoffTrip.fee, deliveryEstimate.surge);
                     if (verified.amountNaira + 1 >= subtotal + dropoffMinFee) {
@@ -1172,7 +1189,13 @@ export class OrdersService {
         return trackingData;
     }
 
-    async getDeliveryFeeEstimate(merchantId: string, addressId: string, userId?: string): Promise<DeliveryFeeEstimate> {
+    async getDeliveryFeeEstimate(
+        merchantId: string,
+        addressId: string,
+        userId?: string,
+        rideTypeInput?: unknown,
+    ): Promise<DeliveryFeeEstimate> {
+        const rideType = normalizeRideType(rideTypeInput);
         const { data: merchant, error: mError } = await supabase
             .from('merchants')
             .select('latitude, longitude')
@@ -1181,11 +1204,14 @@ export class OrdersService {
 
         if (mError || !merchant) throw new Error('Merchant location not found');
 
-        const { data: address, error: aError } = await supabase
+        let addrQuery = supabase
             .from('addresses')
             .select('latitude, longitude')
-            .eq('id', addressId)
-            .single();
+            .eq('id', addressId);
+        if (userId) {
+            addrQuery = addrQuery.eq('user_id', userId);
+        }
+        const { data: address, error: aError } = await addrQuery.single();
 
         if (aError || !address) throw new Error('Delivery address coordinates not found');
 
@@ -1193,16 +1219,30 @@ export class OrdersService {
         const customerPoint = parseLatLng(address.latitude, address.longitude);
 
         if (!merchantPoint || !customerPoint) {
+            const bikeFee = BASE_DELIVERY_FEE;
+            const bicycleFee = BASE_BICYCLE_FEE;
+            const selectedFee = rideType === 'bicycle' ? bicycleFee : bikeFee;
             return {
-                fee: BASE_DELIVERY_FEE,
+                fee: selectedFee,
                 currency: 'NGN',
-                base_fee: BASE_DELIVERY_FEE,
+                ride_type: rideType,
+                base_fee: selectedFee,
                 surge: { flat: 0, percent: 0, score: 0, reasons: [] as string[] },
                 pickup_distance_km: 0,
                 dropoff_distance_km: 0,
                 total_distance_km: 0,
-                estimated_courier_earning: locationService.calculateCourierEarning(BASE_DELIVERY_FEE),
+                estimated_courier_earning: locationService.calculateCourierEarning(selectedFee),
                 includes_courier_pickup_distance: false,
+                rides: {
+                    bike: {
+                        fee: bikeFee,
+                        estimated_courier_earning: locationService.calculateCourierEarning(bikeFee),
+                    },
+                    bicycle: {
+                        fee: bicycleFee,
+                        estimated_courier_earning: locationService.calculateCourierEarning(bicycleFee),
+                    },
+                },
             };
         }
 
@@ -1211,15 +1251,22 @@ export class OrdersService {
             nearestCourier?.location ?? null,
             merchantPoint,
             customerPoint,
+            { rideType },
         );
         const caps = await utilityService.getSurgeCaps();
         const surge = await surgeService.computeSurge(merchantPoint, customerPoint, caps);
-        const fee = surgeService.applySurge(trip.fee, surge);
+
+        const bikeBaseFee = locationService.calculateDeliveryFee(trip.totalDistanceKm, 'bike');
+        const bicycleBaseFee = locationService.calculateDeliveryFee(trip.totalDistanceKm, 'bicycle');
+        const bikeFee = surgeService.applySurge(bikeBaseFee, surge);
+        const bicycleFee = surgeService.applySurge(bicycleBaseFee, surge);
+        const fee = rideType === 'bicycle' ? bicycleFee : bikeFee;
         const estimatedCourierEarning = locationService.calculateCourierEarning(fee);
 
         const estimate: DeliveryFeeEstimate = {
             fee,
             currency: 'NGN',
+            ride_type: rideType,
             base_fee: trip.fee,
             surge,
             pickup_distance_km: trip.pickupDistanceKm,
@@ -1227,10 +1274,20 @@ export class OrdersService {
             total_distance_km: trip.totalDistanceKm,
             estimated_courier_earning: estimatedCourierEarning,
             includes_courier_pickup_distance: trip.includesPickupLeg,
+            rides: {
+                bike: {
+                    fee: bikeFee,
+                    estimated_courier_earning: locationService.calculateCourierEarning(bikeFee),
+                },
+                bicycle: {
+                    fee: bicycleFee,
+                    estimated_courier_earning: locationService.calculateCourierEarning(bicycleFee),
+                },
+            },
         };
 
         if (userId) {
-            this.deliveryQuoteCache.set(`${userId}:${merchantId}:${addressId}`, {
+            this.deliveryQuoteCache.set(`${userId}:${merchantId}:${addressId}:${rideType}`, {
                 estimate,
                 expiresAt: Date.now() + DELIVERY_QUOTE_CACHE_TTL_MS,
             });

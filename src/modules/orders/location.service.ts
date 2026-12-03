@@ -6,10 +6,20 @@ import { supabase } from '../../config/supabase';
 dotenv.config();
 
 export const BASE_DELIVERY_FEE = 1000;
+export const BASE_BICYCLE_FEE = 800;
 export const BASE_DELIVERY_DISTANCE_KM = 3;
 export const PER_KM_DELIVERY_FEE = 200;
+export const PER_KM_BICYCLE_FEE = 150;
 export const COURIER_EARNING_SHARE = 0.8;
 export const MAX_NEAREST_COURIER_PICKUP_KM = 30;
+
+export type DeliveryRideType = 'bike' | 'bicycle';
+
+export function normalizeRideType(raw?: unknown): DeliveryRideType {
+    const clean = String(raw ?? '').trim().toLowerCase();
+    if (clean === 'bicycle' || clean === 'cycle') return 'bicycle';
+    return 'bike';
+}
 
 const DISTANCE_CACHE_TTL_MS = 5 * 60 * 1000;
 const DISTANCE_CACHE_MAX_ENTRIES = 1000;
@@ -157,20 +167,22 @@ export class LocationService {
     }
 
     /**
-     * Calculates the delivery fee based on distance.
+     * Calculates the delivery fee based on distance and ride type.
      * Pricing:
-     * - Base fee: 1000 Naira (covers up to 3km)
-     * - Additional: 200 Naira per km after the base distance
+     * - Bike (Faster): 1000 Naira base (up to 3km) + 200 Naira/km
+     * - Bicycle (Save): 800 Naira base (up to 3km) + 150 Naira/km
      */
-    calculateDeliveryFee(distanceKm: number): number {
+    calculateDeliveryFee(distanceKm: number, rideType: DeliveryRideType = 'bike'): number {
         const safeDistance = Math.max(0, Number(distanceKm) || 0);
+        const base = rideType === 'bicycle' ? BASE_BICYCLE_FEE : BASE_DELIVERY_FEE;
+        const perKm = rideType === 'bicycle' ? PER_KM_BICYCLE_FEE : PER_KM_DELIVERY_FEE;
 
         if (safeDistance <= BASE_DELIVERY_DISTANCE_KM) {
-            return BASE_DELIVERY_FEE;
+            return base;
         }
 
         const additionalDistance = safeDistance - BASE_DELIVERY_DISTANCE_KM;
-        const totalFee = BASE_DELIVERY_FEE + (additionalDistance * PER_KM_DELIVERY_FEE);
+        const totalFee = base + (additionalDistance * perKm);
 
         // Round to nearest hundred (e.g., 2300, 2500)
         return Math.round(totalFee / 100) * 100;
@@ -189,7 +201,7 @@ export class LocationService {
         courierPoint: LatLng | null,
         merchantPoint: LatLng,
         customerPoint: LatLng,
-        options?: { useCache?: boolean },
+        options?: { useCache?: boolean; rideType?: DeliveryRideType },
     ): Promise<TwoLegPricing> {
         let pickupRaw = 0;
         let dropoffRaw: number;
@@ -206,7 +218,7 @@ export class LocationService {
         }
 
         const totalRaw = pickupRaw + dropoffRaw;
-        const fee = this.calculateDeliveryFee(totalRaw);
+        const fee = this.calculateDeliveryFee(totalRaw, options?.rideType ?? 'bike');
         const courierEarning = this.calculateCourierEarning(fee);
 
         return {
