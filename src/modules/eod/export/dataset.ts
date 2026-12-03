@@ -4,7 +4,7 @@
  * Weekly rows include the per-person roll-up from daily rows plus the weekly-only fields.
  */
 import type { CsvCell } from './csv';
-import { formatLagosDate, reportingDaysBetween, saturdayOf } from '../lagosTime';
+import { expectedReportingDaysBetween, formatLagosDate, saturdayOf } from '../lagosTime';
 import type { GmOverview, PersonSummary } from '../services/gmReporting.service';
 import type { DailyPulse } from '../services/dailyPulse.service';
 import type { WeeklyReport } from '../services/weeklyReport.service';
@@ -93,7 +93,7 @@ function personWeekRollup(
   const weekEnd = saturdayOf(weekStart);
   const start = weekStart > overview.filters.from ? weekStart : overview.filters.from;
   const end = weekEnd < overview.filters.to ? weekEnd : overview.filters.to;
-  const expectedDays = start <= end ? reportingDaysBetween(start, end).length : 0;
+  const expectedDays = start <= end ? expectedReportingDaysBetween(start, end).length : 0;
   const mine = pulses.filter((p) => p.user_id === person.userId && p.report_date >= weekStart && p.report_date <= weekEnd);
   return {
     expectedDays,

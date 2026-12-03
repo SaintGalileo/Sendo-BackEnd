@@ -21,9 +21,9 @@ import {
 import {
   formatLagosDate,
   lagosDateOf,
-  reportingDaysBetween,
+  expectedReportingDaysBetween,
   saturdayOf,
-  weekStartsBetween,
+  expectedWeekStartsBetween,
   weeklyDueAt,
 } from '../lagosTime';
 import type { ReportFilters } from '../eod.validation';
@@ -330,7 +330,7 @@ export async function buildGmOverview(
   const roster = await loadRoster(client, filters);
   const userIds = roster.map((m) => m.user_id);
   const teamIds = roster.map((m) => m.id);
-  const weekStarts = weekStartsBetween(filters.from, filters.to);
+  const weekStarts = expectedWeekStartsBetween(filters.from, filters.to);
   const rosterCities = [...new Set(roster.map((m) => m.city).filter((c): c is City => c !== null))];
   const ordersCities = rosterCities.filter((c) => !filters.city || c === filters.city);
 
@@ -411,7 +411,7 @@ export async function buildGmOverview(
     return {
       weekStart,
       weekEnd,
-      expectedDays: start <= end ? reportingDaysBetween(start, end).length : 0,
+      expectedDays: start <= end ? expectedReportingDaysBetween(start, end).length : 0,
       submittedDays: weekPulses.length,
       merchants_contacted: sumOrNull(weekPulses.map((p) => p.merchants_contacted)),
       merchants_signed_up: sumOrNull(weekPulses.map((p) => p.merchants_signed_up)),

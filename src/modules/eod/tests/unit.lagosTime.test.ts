@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   addCalendarDays,
+  expectedReportingDaysBetween,
+  expectedWeekStartsBetween,
   isCalendarDate,
   isMonday,
   isReportingDay,
@@ -71,6 +73,12 @@ describe('Monday-Saturday reporting week', () => {
     ]);
     expect(weekStartsBetween('2026-12-03', '2026-12-14')).toEqual(['2026-11-30', '2026-12-07', '2026-12-14']);
   });
+
+  it('expects only days and weeks from the launch floor onwards', () => {
+    expect(expectedReportingDaysBetween('2026-11-28', '2026-12-03')).toEqual(['2026-12-02', '2026-12-03']);
+    // The week of 23 November is due on Sunday 29 November, before launch; the week of 30 November counts.
+    expect(expectedWeekStartsBetween('2026-11-20', '2026-12-08')).toEqual(['2026-11-30', '2026-12-07']);
+  });
 });
 
 describe('due instants are exact Lagos times', () => {
@@ -109,13 +117,13 @@ describe('coverage cutoffs: 20:00 is a marker, a day is missing only once it is 
   });
 
   it('counts late submissions without treating them as missing', () => {
-    const now = new Date('2026-12-04T10:00:00.000Z');
+    const now = new Date('2026-12-11T10:00:00.000Z');
     const coverage = computeCoverage(
-      '2026-12-01',
-      '2026-12-03',
-      new Set(['2026-12-01', '2026-12-02']),
+      '2026-12-08',
+      '2026-12-10',
+      new Set(['2026-12-08', '2026-12-09']),
       now,
-      new Set(['2026-12-02']),
+      new Set(['2026-12-09']),
     );
     expect(coverage.submitted).toBe(2);
     expect(coverage.late).toBe(1);
@@ -139,18 +147,26 @@ describe('coverage cutoffs: 20:00 is a marker, a day is missing only once it is 
   });
 
   it('keeps missing days out of the zero count and reports the percentage on closed days only', () => {
-    const now = new Date('2026-12-04T10:00:00.000Z');
-    const coverage = computeCoverage('2026-11-30', '2026-12-03', new Set(['2026-11-30']), now);
+    const now = new Date('2026-12-11T10:00:00.000Z');
+    const coverage = computeCoverage('2026-12-07', '2026-12-10', new Set(['2026-12-07']), now);
     expect(coverage.expected).toBe(4);
     expect(coverage.submitted).toBe(1);
     expect(coverage.missing).toBe(3);
-    expect(coverage.missingDates).toEqual(['2026-12-01', '2026-12-02', '2026-12-03']);
+    expect(coverage.missingDates).toEqual(['2026-12-08', '2026-12-09', '2026-12-10']);
     expect(coverage.percentage).toBe(25);
   });
 
+  it('never expects a pulse before the launch floor (2 December 2026)', () => {
+    const now = new Date('2026-12-03T10:00:00.000Z');
+    const coverage = computeCoverage('2026-11-20', '2026-12-03', new Set(), now);
+    expect(coverage.days.map((d) => d.date)).toEqual(['2026-12-02', '2026-12-03']);
+    expect(coverage.missingDates).toEqual(['2026-12-02']);
+    expect(coverage.due).toBe(1);
+  });
+
   it('reports a null percentage when no day has closed yet', () => {
-    const now = new Date('2026-11-30T10:00:00.000Z');
-    const coverage = computeCoverage('2026-11-30', '2026-12-05', new Set(), now);
+    const now = new Date('2026-12-07T10:00:00.000Z');
+    const coverage = computeCoverage('2026-12-07', '2026-12-12', new Set(), now);
     expect(coverage.percentage).toBeNull();
     expect(coverage.missing).toBe(0);
     expect(coverage.due).toBe(1);

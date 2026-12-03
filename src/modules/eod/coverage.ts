@@ -8,10 +8,10 @@
 import { PriorityStatus } from './eod.constants';
 import {
   addCalendarDays,
+  expectedReportingDaysBetween,
   lagosDateOf,
   mondayOf,
   pulseLateAfter,
-  reportingDaysBetween,
   sundayOf,
   weeklyLateAfter,
 } from './lagosTime';
@@ -75,7 +75,7 @@ export function computeCoverage(
   now: Date,
   lateDates: ReadonlySet<string> = new Set(),
 ): PulseCoverage {
-  const days: PulseDay[] = reportingDaysBetween(from, to).map((date) => ({
+  const days: PulseDay[] = expectedReportingDaysBetween(from, to).map((date) => ({
     date,
     status: pulseDayStatus(date, submitted, now),
     late: submitted.has(date) && lateDates.has(date),

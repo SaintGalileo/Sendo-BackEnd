@@ -5,7 +5,7 @@
  * exact. Dates are plain 'YYYY-MM-DD' strings in the Lagos calendar. Instants are JS Dates.
  * Pure functions, no I/O.
  */
-import { LATE_AFTER_TIME, PULSE_DUE_TIME, WEEKLY_DUE_TIME } from './eod.constants';
+import { EARLIEST_REPORT_DATE, LATE_AFTER_TIME, PULSE_DUE_TIME, WEEKLY_DUE_TIME } from './eod.constants';
 
 const LAGOS_OFFSET_MS = 60 * 60 * 1000;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -82,6 +82,16 @@ export function weekStartsBetween(from: string, to: string): string[] {
     weeks.push(monday);
   }
   return weeks;
+}
+
+/** Reporting days in [from, to] on or after the launch floor. Days before launch are never expected. */
+export function expectedReportingDaysBetween(from: string, to: string): string[] {
+  return reportingDaysBetween(from < EARLIEST_REPORT_DATE ? EARLIEST_REPORT_DATE : from, to);
+}
+
+/** Week starts overlapping [from, to] whose report is due (on its Sunday) on or after the launch floor. */
+export function expectedWeekStartsBetween(from: string, to: string): string[] {
+  return weekStartsBetween(from, to).filter((weekStart) => sundayOf(weekStart) >= EARLIEST_REPORT_DATE);
 }
 
 /** The instant of a Lagos wall-clock time ('HH:mm') on a Lagos calendar date. */
