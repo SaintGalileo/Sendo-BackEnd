@@ -1,0 +1,220 @@
+/**
+ * Input validation for the EOD module (Joi, as used elsewhere in SENDO-BACKEND).
+ *
+ * Rules:
+ *   - Counts are strict JSON numbers: integers 0 to 100,000. Strings, fractions and negatives fail.
+ *   - Unknown keys fail. A body that sets user_id, role, city or team_member_id is rejected, not
+ *     silently ignored, so a request cannot pretend to act for someone else.
+ *   - Text is trimmed. Blank text becomes "None" (daily) or null (weekly, meaning "not entered").
+ */
+import Joi from 'joi';
+
+import {
+  CITIES,
+  MAX_COUNT,
+  MAX_REPORT_RANGE_DAYS,
+  MAX_WEEKLY_COUNT,
+  NONE_TEXT,
+  PRIORITY_STATUSES,
+  PULSE_ROLES,
+  WEEKLY_STATUSES,
+} from './eod.constants';
+import { isCalendarDate, isMonday, isReportingDay, saturdayOf } from './lagosTime';
+
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const calendarDate = Joi.string()
+  .trim()
+  .custom((value: string, helpers) => (isCalendarDate(value) ? value : helpers.error('any.invalid')), 'calendar date');
+
+const reportingDate = calendarDate.custom((value: string, helpers) =>
+  isReportingDay(value) ? value : helpers.error('any.invalid'),
+);
+
+const weekStartDate = calendarDate.custom((value: string, helpers) =>
+  isMonday(value) ? value : helpers.error('any.invalid'),
+);
+
+const dailyCount = Joi.number().integer().min(0).max(MAX_COUNT).strict();
+const weeklyCount = Joi.number().integer().min(0).max(MAX_WEEKLY_COUNT).strict();
+const guid = Joi.string().guid({ version: ['uuidv4', 'uuidv5'] });
+
+const requiredText = (max: number) => Joi.string().trim().min(1).max(max);
+const optionalText = (max: number) => Joi.string().trim().max(max).empty('').allow(null).default(null);
+const dailyText = (max: number) => Joi.string().trim().max(max).empty('').default(NONE_TEXT);
+
+export const cityAdminPulseSchema = Joi.object({
+  merchants_contacted: dailyCount.required(),
+  merchants_signed_up: dailyCount.required(),
+  couriers_contacted: dailyCount.required(),
+  couriers_recruited: dailyCount.required(),
+  issues_faced: dailyText(2000),
+});
+
+export const engineerPulseSchema = Joi.object({
+  worked_on: requiredText(2000).required(),
+  challenges: dailyText(2000),
+});
+
+const taskStatusSchema = Joi.object({
+  title: requiredText(200).required(),
+  status: Joi.string().valid(...PRIORITY_STATUSES).required(),
+  note: optionalText(500),
+});
+
+export const cityAdminWeeklySchema = Joi.object({
+  version: Joi.number().integer().min(1).strict(),
+  status: Joi.string().valid(...WEEKLY_STATUSES).default('draft'),
+  couriers_verified: weeklyCount.empty('').allow(null).default(null),
+  instagram_post_count: weeklyCount.empty('').allow(null).default(null),
+  instagram_links: Joi.array()
+    .items(Joi.string().trim().uri({ scheme: ['http', 'https'] }).max(500))
+    .max(50)
+    .default([]),
+  slowed_progress: optionalText(4000),
+  tried_worked_failed: optionalText(4000),
+  next_week_priorities: optionalText(4000),
+});
+
+export const engineerWeeklySchema = Joi.object({
+  version: Joi.number().integer().min(1).strict(),
+  status: Joi.string().valid(...WEEKLY_STATUSES).default('draft'),
+  task_status: Joi.array().items(taskStatusSchema).max(50).default([]),
+  outstanding_work: optionalText(4000),
+  blockers: optionalText(4000),
+  next_week_priorities: optionalText(4000),
+});
+
+export const priorityCreateSchema = Joi.object({
+  assignee_id: guid.required(),
+  title: requiredText(200).required(),
+  description: Joi.string().trim().max(4000).empty('').default(''),
+  week_start_date: weekStartDate.required(),
+  deadline_date: calendarDate.required(),
+  deadline_time: Joi.string().pattern(TIME_PATTERN).default('17:00'),
+  status: Joi.string().valid(...PRIORITY_STATUSES).default('not_started'),
+  is_published: Joi.boolean().default(false),
+});
+
+export const priorityUpdateSchema = Joi.object({
+  assignee_id: guid,
+  title: requiredText(200),
+  description: Joi.string().trim().max(4000).empty(''),
+  week_start_date: weekStartDate,
+  deadline_date: calendarDate,
+  deadline_time: Joi.string().pattern(TIME_PATTERN),
+  status: Joi.string().valid(...PRIORITY_STATUSES),
+  is_published: Joi.boolean(),
+}).min(1);
+
+export const priorityStatusSchema = Joi.object({
+  status: Joi.string().valid(...PRIORITY_STATUSES).required(),
+});
+
+export const rosterUpsertSchema = Joi.object({
+  pulse_role: Joi.string().valid(...PULSE_ROLES).required(),
+  city: Joi.alternatives().conditional('pulse_role', {
+    is: 'city_admin',
+    then: Joi.string().valid(...CITIES).required(),
+    otherwise: Joi.valid(null).default(null),
+  }),
+  display_name: requiredText(120).required(),
+  active: Joi.boolean().default(true),
+});
+
+export interface ReportFilters {
+  from: string;
+  to: string;
+  personUserId?: string;
+  city?: (typeof CITIES)[number];
+  pulseRole?: (typeof PULSE_ROLES)[number];
+}
+
+export const filterQuerySchema = Joi.object({
+  from: calendarDate,
+  to: calendarDate,
+  week: weekStartDate,
+  person: guid,
+  city: Joi.string().valid(...CITIES),
+  role: Joi.string().valid(...PULSE_ROLES),
+  format: Joi.string().valid('csv', 'pdf'),
+  dataset: Joi.string().valid('daily', 'weekly'),
+}).unknown(false);
+
+export const exportQuerySchema = filterQuerySchema.keys({
+  format: Joi.string().valid('csv', 'pdf').default('csv'),
+  dataset: Joi.string().valid('daily', 'weekly').default('daily'),
+});
+
+/** Route parameter validators. */
+export const reportingDateParam = reportingDate;
+export const weekStartParam = weekStartDate;
+export const guidParam = guid;
+
+export interface ValidationOutcome<T> {
+  ok: true;
+  value: T;
+}
+
+export interface ValidationFailure {
+  ok: false;
+  errors: string[];
+}
+
+/** Validates a value against a schema and returns either the cleaned value or readable errors. */
+export function validateWith<T>(schema: Joi.Schema, input: unknown): ValidationOutcome<T> | ValidationFailure {
+  const { error, value } = schema.validate(input ?? {}, { abortEarly: false, stripUnknown: false });
+  if (error) {
+    return {
+      ok: false,
+      errors: error.details.map((d) => d.message.replace(/"/g, '')),
+    };
+  }
+  return { ok: true, value: value as T };
+}
+
+/**
+ * Parses report filters from query parameters. Either `week` (a Monday) or `from` and `to`
+ * (inclusive Lagos dates) is required. With neither, the caller decides the default.
+ */
+export function parseReportFilters(
+  query: Record<string, unknown>,
+  defaults: { from: string; to: string },
+): ValidationOutcome<ReportFilters> | ValidationFailure {
+  const outcome = validateWith<Record<string, string>>(filterQuerySchema, query);
+  if (!outcome.ok) return outcome;
+  const v = outcome.value;
+
+  let from: string;
+  let to: string;
+  if (v.week) {
+    from = v.week;
+    to = saturdayOf(v.week);
+  } else {
+    from = v.from ?? defaults.from;
+    to = v.to ?? defaults.to;
+  }
+
+  const errors: string[] = [];
+  if (from > to) errors.push('The start date must be on or before the end date.');
+  const span = daysBetween(from, to);
+  if (span > MAX_REPORT_RANGE_DAYS) errors.push(`The date range can be at most ${MAX_REPORT_RANGE_DAYS} days.`);
+  if (errors.length) return { ok: false, errors };
+
+  return {
+    ok: true,
+    value: {
+      from,
+      to,
+      personUserId: v.person,
+      city: v.city as ReportFilters['city'],
+      pulseRole: v.role as ReportFilters['pulseRole'],
+    },
+  };
+}
+
+function daysBetween(from: string, to: string): number {
+  const a = Date.parse(`${from}T00:00:00Z`);
+  const b = Date.parse(`${to}T00:00:00Z`);
+  return Math.round((b - a) / 86_400_000);
+}

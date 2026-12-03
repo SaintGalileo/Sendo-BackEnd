@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  cityAdminPulseSchema,
+  cityAdminWeeklySchema,
+  engineerPulseSchema,
+  engineerWeeklySchema,
+  filterQuerySchema,
+  parseReportFilters,
+  priorityCreateSchema,
+  rosterUpsertSchema,
+  validateWith,
+} from '../eod.validation';
+import { lastDaysWindow } from '../coverage';
+import { NONE_TEXT } from '../eod.constants';
+
+const VALID_CITY_ADMIN = {
+  merchants_contacted: 5,
+  merchants_signed_up: 2,
+  couriers_contacted: 3,
+  couriers_recruited: 1,
+  issues_faced: 'Power cut in the afternoon',
+};
+
+const GUID = '00000000-0000-4000-8000-000000000001';
+
+type AnyOutcome = { ok: true; value: any } | { ok: false; errors: string[] };
+
+function expectOk<T = any>(outcome: AnyOutcome): T {
+  if (!outcome.ok) throw new Error(`Expected valid input, got: ${outcome.errors.join('; ')}`);
+  return outcome.value as T;
+}
+
+function expectFail(outcome: AnyOutcome): string[] {
+  if (outcome.ok) throw new Error('Expected validation to fail');
+  return outcome.errors;
+}
+
+describe('daily pulse validation (City Admin)', () => {
+  it('accepts whole, non-negative counts and keeps the values', () => {
+    const value = expectOk(validateWith(cityAdminPulseSchema, VALID_CITY_ADMIN));
+    expect(value.merchants_contacted).toBe(5);
+  });
+
+  it('turns blank issues into the explicit "None" marker, not an empty string', () => {
+    const value = expectOk(validateWith(cityAdminPulseSchema, { ...VALID_CITY_ADMIN, issues_faced: '   ' }));
+    expect(value.issues_faced).toBe(NONE_TEXT);
+    const omitted = expectOk(
+      validateWith(cityAdminPulseSchema, { ...VALID_CITY_ADMIN, issues_faced: undefined }),
+    );
+    expect(omitted.issues_faced).toBe(NONE_TEXT);
+  });
+
+  it.each([
+    ['a negative count', { merchants_contacted: -1 }],
+    ['a fraction', { couriers_contacted: 1.5 }],
+    ['a numeric string', { merchants_signed_up: '4' }],
+    ['a value above the ceiling', { couriers_recruited: 100001 }],
+    ['a boolean', { merchants_contacted: true }],
+    ['null for a required count', { merchants_contacted: null }],
+  ])('rejects %s', (_label, patch) => {
+    expectFail(validateWith(cityAdminPulseSchema, { ...VALID_CITY_ADMIN, ...patch }));
+  });
+
+  it('rejects unknown keys, including attempts to set the user or the role', () => {
+    const errors = expectFail(
+      validateWith(cityAdminPulseSchema, { ...VALID_CITY_ADMIN, user_id: GUID, pulse_role: 'engineer' }),
+    );
+    expect(errors.join(' ')).toMatch(/not allowed/);
+  });
+
+  it('rejects a missing required count', () => {
+    const { merchants_contacted: _omit, ...rest } = VALID_CITY_ADMIN;
+    expectFail(validateWith(cityAdminPulseSchema, rest));
+  });
+
+  it('rejects engineer fields on a City Admin body', () => {
+    expectFail(validateWith(cityAdminPulseSchema, { ...VALID_CITY_ADMIN, worked_on: 'Something' }));
+  });
+});
+
+describe('daily pulse validation (Engineer)', () => {
+  it('requires worked-on text and defaults challenges to None', () => {
+    const value = expectOk(validateWith(engineerPulseSchema, { worked_on: 'Checkout fix' }));
+    expect(value.challenges).toBe(NONE_TEXT);
+  });
+
+  it('rejects blank worked-on text and text above the length cap', () => {
+    expectFail(validateWith(engineerPulseSchema, { worked_on: '   ' }));
+    expectFail(validateWith(engineerPulseSchema, { worked_on: 'x'.repeat(2001) }));
+  });
+});
+
+describe('weekly report validation', () => {
+  it('turns blank weekly text into null (not entered), and blank counts into null', () => {
+    const value = expectOk(
+      validateWith(cityAdminWeeklySchema, { slowed_progress: '  ', couriers_verified: '' }),
+    );
+    expect(value.slowed_progress).toBeNull();
+    expect(value.couriers_verified).toBeNull();
+  });
+
+  it('accepts only http and https links and caps the number of links', () => {
+    expectFail(validateWith(cityAdminWeeklySchema, { instagram_links: ['javascript:alert(1)'] }));
+    expectFail(validateWith(cityAdminWeeklySchema, { instagram_links: Array(51).fill('https://example.com/p') }));
+    const ok = expectOk(validateWith(cityAdminWeeklySchema, { instagram_links: ['https://www.instagram.com/p/abc'] }));
+    expect(ok.instagram_links).toEqual(['https://www.instagram.com/p/abc']);
+  });
+
+  it('rejects an unknown status and a non-integer version', () => {
+    expectFail(validateWith(cityAdminWeeklySchema, { status: 'approved' }));
+    expectFail(validateWith(engineerWeeklySchema, { version: 1.5 }));
+  });
+
+  it('validates engineer task statuses against the allowed list', () => {
+    expectFail(validateWith(engineerWeeklySchema, { task_status: [{ title: 'Ship', status: 'maybe' }] }));
+    const ok = expectOk(
+      validateWith(engineerWeeklySchema, { task_status: [{ title: 'Ship', status: 'done' }] }),
+    );
+    expect(ok.task_status[0].status).toBe('done');
+  });
+});
+
+describe('priority and roster validation', () => {
+  const basePriority = {
+    assignee_id: GUID,
+    title: 'Launch the Calabar onboarding',
+    week_start_date: '2026-11-30',
+    deadline_date: '2026-12-04',
+  };
+
+  it('accepts a Monday week start and defaults to not started and unpublished', () => {
+    const value = expectOk(validateWith(priorityCreateSchema, basePriority));
+    expect(value.status).toBe('not_started');
+    expect(value.is_published).toBe(false);
+  });
+
+  it('rejects a week start that is not a Monday, and an assignee that is not a UUID', () => {
+    expectFail(validateWith(priorityCreateSchema, { ...basePriority, week_start_date: '2026-12-01' }));
+    expectFail(validateWith(priorityCreateSchema, { ...basePriority, assignee_id: 'not-a-uuid' }));
+  });
+
+  it('requires a city for City Admins and forbids one for the Engineer', () => {
+    expectFail(validateWith(rosterUpsertSchema, { pulse_role: 'city_admin', display_name: 'A' }));
+    expectFail(validateWith(rosterUpsertSchema, { pulse_role: 'engineer', city: 'Uyo', display_name: 'B' }));
+    expectFail(validateWith(rosterUpsertSchema, { pulse_role: 'city_admin', city: 'Lagos', display_name: 'C' }));
+    const engineer = expectOk(validateWith(rosterUpsertSchema, { pulse_role: 'engineer', display_name: 'Mr. Daniel' }));
+    expect(engineer.city).toBeNull();
+    expect(engineer.active).toBe(true);
+  });
+});
+
+describe('report filters', () => {
+  it('expands a week shortcut to Monday to Saturday', () => {
+    const outcome = parseReportFilters({ week: '2026-11-30' }, { from: '2026-01-01', to: '2026-01-02' });
+    expect(expectOk(outcome)).toMatchObject({ from: '2026-11-30', to: '2026-12-05' });
+  });
+
+  it('uses the caller defaults when no range is given', () => {
+    const window = lastDaysWindow(new Date('2026-12-03T10:00:00Z'), 14);
+    expect(expectOk(parseReportFilters({}, window))).toMatchObject({ from: '2026-11-20', to: '2026-12-03' });
+  });
+
+  it('rejects a reversed range, a range over 366 days, a bad person id and unknown keys', () => {
+    const defaults = { from: '2026-01-01', to: '2026-01-02' };
+    expect(expectFail(parseReportFilters({ from: '2026-12-03', to: '2026-12-01' }, defaults))).toEqual(
+      expect.arrayContaining([expect.stringMatching(/on or before/)]),
+    );
+    expect(expectFail(parseReportFilters({ from: '2025-01-01', to: '2026-12-31' }, defaults)).join(' ')).toMatch(/366/);
+    expectFail(parseReportFilters({ person: 'me' }, defaults));
+    expectFail(parseReportFilters({ from: '2026-12-01', to: '2026-12-02', user_id: GUID }, defaults));
+  });
+
+  it('accepts only csv or pdf for export format', () => {
+    expectFail(validateWith(filterQuerySchema, { format: 'xlsx' }));
+    expectOk(validateWith(filterQuerySchema, { format: 'pdf' }));
+  });
+});

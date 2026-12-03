@@ -1,0 +1,223 @@
+/**
+ * Weekly reports and the weekly view (roll-up, coverage, Sunday review state).
+ * Roll-ups are read from the eod_pulse_week_rollups view and are never stored here.
+ */
+import type { SupabaseClient } from '@supabase/supabase-js';
+
+import { PulseRole, WEEKLY_WINDOW_WEEKS } from '../eod.constants';
+import { EodHttpError, toEodError } from '../eod.errors';
+import { computeCoverage, weeklyDisplayStatus, WeeklyDisplayStatus } from '../coverage';
+import {
+  addCalendarDays,
+  isMonday,
+  lagosDateOf,
+  mondayOf,
+  saturdayOf,
+  sundayOf,
+  weeklyDueAt,
+} from '../lagosTime';
+import { DailyPulse, listOwnPulses } from './dailyPulse.service';
+
+export interface WeeklyReport {
+  id: string;
+  user_id: string;
+  pulse_role: PulseRole;
+  city: string | null;
+  week_start_date: string;
+  status: 'draft' | 'submitted';
+  submitted_at: string | null;
+  version: number;
+  couriers_verified: number | null;
+  instagram_post_count: number | null;
+  instagram_links: string[];
+  slowed_progress: string | null;
+  tried_worked_failed: string | null;
+  task_status: Array<{ title: string; status: string; note?: string | null }> | null;
+  outstanding_work: string | null;
+  blockers: string | null;
+  next_week_priorities: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const WEEKLY_COLUMNS = '*';
+
+export function assertWeekAllowed(weekStart: string, now: Date): void {
+  if (!isMonday(weekStart)) {
+    throw new EodHttpError(422, 'The reporting week must start on a Monday.');
+  }
+  const currentMonday = mondayOf(lagosDateOf(now));
+  if (weekStart > currentMonday) {
+    throw new EodHttpError(422, 'You cannot submit a report for a future week.');
+  }
+  if (weekStart < addCalendarDays(currentMonday, -7 * WEEKLY_WINDOW_WEEKS)) {
+    throw new EodHttpError(422, `Weekly reports can be recorded up to ${WEEKLY_WINDOW_WEEKS} weeks back.`);
+  }
+}
+
+export async function getOwnWeeklyReport(client: SupabaseClient, weekStart: string): Promise<WeeklyReport | null> {
+  const { data, error } = await client
+    .from('weekly_reports')
+    .select(WEEKLY_COLUMNS)
+    .eq('week_start_date', weekStart)
+    .maybeSingle();
+  if (error) throw toEodError(error);
+  return (data as WeeklyReport | null) ?? null;
+}
+
+/**
+ * Inserts the first version, or updates with an optimistic-lock check on `version`. A stale
+ * version (someone else saved first) returns 409 rather than overwriting their changes.
+ */
+export async function saveOwnWeeklyReport(
+  client: SupabaseClient,
+  args: {
+    userId: string;
+    weekStart: string;
+    fields: Record<string, unknown>;
+    expectedVersion?: number;
+  },
+): Promise<WeeklyReport> {
+  const existing = await getOwnWeeklyReport(client, args.weekStart);
+
+  if (existing && args.expectedVersion === undefined) {
+    throw new EodHttpError(422, 'Send the current version number to update this report.', {
+      currentVersion: existing.version,
+    });
+  }
+
+  if (!existing) {
+    const { data, error } = await client
+      .from('weekly_reports')
+      .insert({ user_id: args.userId, week_start_date: args.weekStart, ...args.fields })
+      .select(WEEKLY_COLUMNS)
+      .single();
+    if (error) throw toEodError(error);
+    return data as WeeklyReport;
+  }
+
+  if (args.expectedVersion !== existing.version) {
+    throw new EodHttpError(409, 'This report was updated elsewhere. Reload to see the latest version.', {
+      currentVersion: existing.version,
+    });
+  }
+
+  const { data, error } = await client
+    .from('weekly_reports')
+    .update(args.fields)
+    .eq('id', existing.id)
+    .eq('version', args.expectedVersion)
+    .select(WEEKLY_COLUMNS)
+    .maybeSingle();
+  if (error) throw toEodError(error);
+  if (!data) {
+    throw new EodHttpError(409, 'This report was updated elsewhere. Reload to see the latest version.');
+  }
+  return data as WeeklyReport;
+}
+
+/** Calls the narrow SECURITY DEFINER helper; it checks the caller's city or GM status itself. */
+export async function ordersCompletedForCity(
+  client: SupabaseClient,
+  city: string,
+  from: string,
+  to: string,
+): Promise<number | null> {
+  const { data, error } = await client.rpc('eod_orders_completed', { p_city: city, p_from: from, p_to: to });
+  if (error) {
+    // A non-permitted city means "not applicable" for this caller rather than a server failure.
+    if (error.code === '42501') return null;
+    throw toEodError(error);
+  }
+  return typeof data === 'number' ? data : null;
+}
+
+export interface WeeklyView {
+  weekStart: string;
+  weekEnd: string;
+  timezone: 'Africa/Lagos';
+  dueAt: string;
+  status: WeeklyDisplayStatus;
+  review: {
+    isSundayReviewDay: boolean;
+    submitted: boolean;
+    message: string;
+  };
+  report: WeeklyReport | null;
+  coverage: {
+    days: Array<{ date: string; status: string; submitted: DailyPulse | null }>;
+    expected: number;
+    submitted: number;
+    missing: number;
+  };
+  rollup: {
+    submitted_days: number;
+    merchants_contacted: number | null;
+    merchants_signed_up: number | null;
+    couriers_contacted: number | null;
+    couriers_recruited: number | null;
+    engineer_entries: number | null;
+  } | null;
+  ordersCompleted: number | null;
+  dailyEntries: DailyPulse[];
+}
+
+export async function buildOwnWeeklyView(
+  client: SupabaseClient,
+  args: { userId: string; pulseRole: PulseRole; city: string | null; weekStart: string },
+  now: Date,
+): Promise<WeeklyView> {
+  const weekEnd = saturdayOf(args.weekStart);
+  const today = lagosDateOf(now);
+
+  const [report, pulses, rollupRes] = await Promise.all([
+    getOwnWeeklyReport(client, args.weekStart),
+    listOwnPulses(client, args.weekStart, weekEnd),
+    client
+      .from('eod_pulse_week_rollups')
+      .select('submitted_days, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, engineer_entries')
+      .eq('week_start_date', args.weekStart)
+      .maybeSingle(),
+  ]);
+  if (rollupRes.error) throw toEodError(rollupRes.error);
+
+  const submittedDates = new Set(pulses.map((p) => p.report_date));
+  const coverage = computeCoverage(args.weekStart, weekEnd, submittedDates, now);
+  const byDate = new Map(pulses.map((p) => [p.report_date, p]));
+
+  let ordersCompleted: number | null = null;
+  if (args.pulseRole === 'city_admin' && args.city) {
+    ordersCompleted = await ordersCompletedForCity(client, args.city, args.weekStart, weekEnd);
+  }
+
+  const submitted = report?.status === 'submitted';
+  const isCurrentWeek = args.weekStart === mondayOf(today);
+  const isSundayReviewDay = isCurrentWeek && today === sundayOf(args.weekStart);
+
+  return {
+    weekStart: args.weekStart,
+    weekEnd,
+    timezone: 'Africa/Lagos',
+    dueAt: weeklyDueAt(args.weekStart).toISOString(),
+    status: weeklyDisplayStatus(args.weekStart, report?.status ?? null, now),
+    review: {
+      isSundayReviewDay,
+      submitted,
+      message: submitted
+        ? 'Submitted. You can still edit this report until the week closes.'
+        : isCurrentWeek
+          ? 'Review your week on Sunday. Daily totals are filled in automatically.'
+          : 'This week is closed. Late submissions are still accepted within the window.',
+    },
+    report,
+    coverage: {
+      days: coverage.days.map((d) => ({ date: d.date, status: d.status, submitted: byDate.get(d.date) ?? null })),
+      expected: coverage.expected,
+      submitted: coverage.submitted,
+      missing: coverage.missing,
+    },
+    rollup: (rollupRes.data as WeeklyView['rollup']) ?? null,
+    ordersCompleted,
+    dailyEntries: pulses,
+  };
+}

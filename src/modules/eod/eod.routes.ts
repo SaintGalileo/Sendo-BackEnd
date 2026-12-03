@@ -1,0 +1,445 @@
+/**
+ * EOD Pulse and GM reporting routes. Mounted at /eod behind authMiddleware and
+ * roleMiddleware(['admin', 'super_admin']) in src/routes/index.ts.
+ *
+ * Identity always comes from the verified session (req.user.id). Bodies and queries that try to
+ * set user_id, role, city or team_member_id are rejected by the validation schemas.
+ */
+import { Request, Response, Router } from 'express';
+
+import { EodHttpError } from './eod.errors';
+import {
+  eodContext,
+  getEod,
+  handle,
+  requireGm,
+  requireTeamMember,
+  TeamMemberRecord,
+} from './eod.context';
+import {
+  cityAdminPulseSchema,
+  cityAdminWeeklySchema,
+  engineerPulseSchema,
+  engineerWeeklySchema,
+  exportQuerySchema,
+  guidParam,
+  parseReportFilters,
+  priorityCreateSchema,
+  priorityStatusSchema,
+  priorityUpdateSchema,
+  reportingDateParam,
+  rosterUpsertSchema,
+  validateWith,
+  weekStartParam,
+} from './eod.validation';
+import { PULSE_WINDOW_DAYS } from './eod.constants';
+import { lagosDateOf } from './lagosTime';
+import { lastDaysWindow, computeCoverage, priorityTiming } from './coverage';
+import {
+  assertReportingDateAllowed,
+  CityAdminPulseValues,
+  EngineerPulseValues,
+  getOwnPulse,
+  listOwnPulses,
+  pulseDateProblem,
+  upsertOwnPulse,
+} from './services/dailyPulse.service';
+import {
+  assertWeekAllowed,
+  buildOwnWeeklyView,
+  saveOwnWeeklyReport,
+} from './services/weeklyReport.service';
+import {
+  createPriority,
+  listMyPublishedPriorities,
+  listPriorityEvents,
+  listPrioritiesForGm,
+  updateOwnPriorityStatus,
+  updatePriority,
+} from './services/gmPriority.service';
+import {
+  buildGmHome,
+  buildGmOverview,
+  buildPersonHistory,
+  loadRoster,
+  RosterInput,
+  upsertRosterMember,
+} from './services/gmReporting.service';
+import { buildExportTable } from './export/dataset';
+import { toCsv } from './export/csv';
+import { renderPdf } from './export/pdf';
+
+export const eodRouter = Router();
+
+eodRouter.use(eodContext);
+eodRouter.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  next();
+});
+
+function invalid(res: Response, errors: string[]): Response {
+  return res.status(400).json({ success: false, message: errors[0] ?? 'Invalid request', errors });
+}
+
+function teamOf(res: Response): TeamMemberRecord {
+  const team = getEod(res).team;
+  if (!team) throw new EodHttpError(403, 'EOD reporting is only for the City Admins and Engineer on the team.');
+  return team;
+}
+
+function paramOf(req: Request, name: string): string {
+  const value = req.params[name];
+  return typeof value === 'string' ? value : '';
+}
+
+// ---------------------------------------------------------------------------------------------
+// Identity and capabilities (any admin session)
+// ---------------------------------------------------------------------------------------------
+
+eodRouter.get(
+  '/me',
+  handle(async (_req, res) => {
+    const ctx = getEod(res);
+    const teamResult = await ctx.client
+      .from('team_members')
+      .select('id, user_id, pulse_role, city, display_name, active')
+      .eq('user_id', ctx.userId)
+      .maybeSingle();
+    if (teamResult.error) throw teamResult.error;
+
+    const gmResult = ctx.roles.includes('super_admin')
+      ? await ctx.client.rpc('is_gm')
+      : { data: false, error: null };
+    if (gmResult.error) throw gmResult.error;
+
+    const team = teamResult.data as TeamMemberRecord | null;
+    res.json({
+      success: true,
+      data: {
+        timezone: 'Africa/Lagos',
+        today: lagosDateOf(new Date()),
+        teamMember: team && team.active ? team : null,
+        isGm: gmResult.data === true,
+      },
+    });
+  }),
+);
+
+// ---------------------------------------------------------------------------------------------
+// Daily pulses (City Admins and Engineer)
+// ---------------------------------------------------------------------------------------------
+
+eodRouter.get(
+  '/pulses',
+  requireTeamMember,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const now = new Date();
+    const parsed = parseReportFilters(req.query as Record<string, unknown>, lastDaysWindow(now, PULSE_WINDOW_DAYS));
+    if (!parsed.ok) return invalid(res, parsed.errors);
+
+    const { from, to } = parsed.value;
+    const pulses = await listOwnPulses(ctx.client, from, to);
+    res.json({
+      success: true,
+      data: {
+        timezone: 'Africa/Lagos',
+        today: lagosDateOf(now),
+        from,
+        to,
+        windowDays: PULSE_WINDOW_DAYS,
+        pulses,
+        coverage: computeCoverage(from, to, new Set(pulses.map((p) => p.report_date)), now),
+      },
+    });
+  }),
+);
+
+eodRouter.get(
+  '/pulses/:date',
+  requireTeamMember,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const date = validateWith<string>(reportingDateParam, paramOf(req, 'date'));
+    if (!date.ok) return invalid(res, date.errors);
+
+    const now = new Date();
+    const pulse = await getOwnPulse(ctx.client, date.value);
+    res.json({
+      success: true,
+      data: {
+        reportDate: date.value,
+        pulse,
+        role: teamOf(res).pulse_role,
+        city: teamOf(res).city,
+        editable: pulseDateProblem(date.value, now) === null,
+        editableReason: pulseDateProblem(date.value, now),
+      },
+    });
+  }),
+);
+
+eodRouter.put(
+  '/pulses/:date',
+  requireTeamMember,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const team = teamOf(res);
+    const date = validateWith<string>(reportingDateParam, paramOf(req, 'date'));
+    if (!date.ok) return invalid(res, date.errors);
+
+    const schema = team.pulse_role === 'city_admin' ? cityAdminPulseSchema : engineerPulseSchema;
+    const body = validateWith<CityAdminPulseValues | EngineerPulseValues>(schema, req.body);
+    if (!body.ok) return invalid(res, body.errors);
+
+    const now = new Date();
+    assertReportingDateAllowed(date.value, now);
+    const pulse = await upsertOwnPulse(ctx.client, {
+      userId: ctx.userId,
+      reportDate: date.value,
+      values: body.value,
+    });
+    res.json({ success: true, data: pulse });
+  }),
+);
+
+// ---------------------------------------------------------------------------------------------
+// Weekly reports (City Admins and Engineer)
+// ---------------------------------------------------------------------------------------------
+
+eodRouter.get(
+  '/weekly/:weekStart',
+  requireTeamMember,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const team = teamOf(res);
+    const week = validateWith<string>(weekStartParam, paramOf(req, 'weekStart'));
+    if (!week.ok) return invalid(res, week.errors);
+
+    const view = await buildOwnWeeklyView(
+      ctx.client,
+      { userId: ctx.userId, pulseRole: team.pulse_role, city: team.city, weekStart: week.value },
+      new Date(),
+    );
+    res.json({ success: true, data: view });
+  }),
+);
+
+eodRouter.put(
+  '/weekly/:weekStart',
+  requireTeamMember,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const team = teamOf(res);
+    const week = validateWith<string>(weekStartParam, paramOf(req, 'weekStart'));
+    if (!week.ok) return invalid(res, week.errors);
+
+    const schema = team.pulse_role === 'city_admin' ? cityAdminWeeklySchema : engineerWeeklySchema;
+    const body = validateWith<Record<string, unknown> & { version?: number; status: 'draft' | 'submitted' }>(
+      schema,
+      req.body,
+    );
+    if (!body.ok) return invalid(res, body.errors);
+
+    const now = new Date();
+    assertWeekAllowed(week.value, now);
+    const { version, ...fields } = body.value;
+    const report = await saveOwnWeeklyReport(ctx.client, {
+      userId: ctx.userId,
+      weekStart: week.value,
+      fields,
+      expectedVersion: version,
+    });
+    res.json({ success: true, data: report });
+  }),
+);
+
+// ---------------------------------------------------------------------------------------------
+// Priorities seen by the assignee (RLS limits rows to the caller's published priorities)
+// ---------------------------------------------------------------------------------------------
+
+eodRouter.get(
+  '/priorities/mine',
+  handle(async (_req, res) => {
+    const ctx = getEod(res);
+    const now = new Date();
+    const rows = await listMyPublishedPriorities(ctx.client, ctx.userId);
+    res.json({
+      success: true,
+      data: rows.map((p) => ({ ...p, timing: priorityTiming(new Date(p.deadline_at), p.status, now) })),
+    });
+  }),
+);
+
+eodRouter.patch(
+  '/priorities/:id/status',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const id = validateWith<string>(guidParam, paramOf(req, 'id'));
+    if (!id.ok) return invalid(res, id.errors);
+    const body = validateWith<{ status: 'not_started' | 'in_progress' | 'done' }>(priorityStatusSchema, req.body);
+    if (!body.ok) return invalid(res, body.errors);
+
+    const updated = await updateOwnPriorityStatus(ctx.client, id.value, body.value.status);
+    res.json({ success: true, data: updated });
+  }),
+);
+
+// ---------------------------------------------------------------------------------------------
+// GM only. requireGm checks the super_admin claim and the database's is_gm().
+// ---------------------------------------------------------------------------------------------
+
+eodRouter.use('/gm', requireGm);
+
+eodRouter.get(
+  '/gm/home',
+  handle(async (_req, res) => {
+    const ctx = getEod(res);
+    const home = await buildGmHome(ctx.client, new Date());
+    res.json({ success: true, data: home });
+  }),
+);
+
+eodRouter.get(
+  '/gm/overview',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const now = new Date();
+    const parsed = parseReportFilters(req.query as Record<string, unknown>, lastDaysWindow(now, 28));
+    if (!parsed.ok) return invalid(res, parsed.errors);
+    const overview = await buildGmOverview(ctx.client, parsed.value, now);
+    res.json({ success: true, data: overview });
+  }),
+);
+
+eodRouter.get(
+  '/gm/people/:userId/history',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
+    if (!userId.ok) return invalid(res, userId.errors);
+    const now = new Date();
+    const parsed = parseReportFilters(req.query as Record<string, unknown>, lastDaysWindow(now, 56));
+    if (!parsed.ok) return invalid(res, parsed.errors);
+    const history = await buildPersonHistory(ctx.client, userId.value, parsed.value, now);
+    res.json({ success: true, data: history });
+  }),
+);
+
+eodRouter.get(
+  '/gm/team',
+  handle(async (_req, res) => {
+    const ctx = getEod(res);
+    const roster = await loadRoster(ctx.client, {});
+    res.json({ success: true, data: roster });
+  }),
+);
+
+eodRouter.put(
+  '/gm/team/:userId',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
+    if (!userId.ok) return invalid(res, userId.errors);
+    const body = validateWith<RosterInput>(rosterUpsertSchema, req.body);
+    if (!body.ok) return invalid(res, body.errors);
+    const member = await upsertRosterMember(ctx.client, userId.value, body.value);
+    res.json({ success: true, data: member });
+  }),
+);
+
+eodRouter.get(
+  '/gm/priorities',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const week = req.query.week;
+    const weekStarts: string[] = [];
+    if (week !== undefined) {
+      const parsed = validateWith<string>(weekStartParam, week);
+      if (!parsed.ok) return invalid(res, parsed.errors);
+      weekStarts.push(parsed.value);
+    }
+    const rows = await listPrioritiesForGm(ctx.client, { weekStarts });
+    const now = new Date();
+    res.json({
+      success: true,
+      data: rows.map((p) => ({ ...p, timing: priorityTiming(new Date(p.deadline_at), p.status, now) })),
+    });
+  }),
+);
+
+eodRouter.post(
+  '/gm/priorities',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const body = validateWith<Parameters<typeof createPriority>[1]>(priorityCreateSchema, req.body);
+    if (!body.ok) return invalid(res, body.errors);
+    const created = await createPriority(ctx.client, body.value);
+    res.status(201).json({ success: true, data: created });
+  }),
+);
+
+eodRouter.patch(
+  '/gm/priorities/:id',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const id = validateWith<string>(guidParam, paramOf(req, 'id'));
+    if (!id.ok) return invalid(res, id.errors);
+    const body = validateWith<Parameters<typeof updatePriority>[2]>(priorityUpdateSchema, req.body);
+    if (!body.ok) return invalid(res, body.errors);
+    const updated = await updatePriority(ctx.client, id.value, body.value);
+    res.json({ success: true, data: updated });
+  }),
+);
+
+eodRouter.get(
+  '/gm/priorities/:id/events',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const id = validateWith<string>(guidParam, paramOf(req, 'id'));
+    if (!id.ok) return invalid(res, id.errors);
+    const events = await listPriorityEvents(ctx.client, id.value);
+    res.json({ success: true, data: events });
+  }),
+);
+
+eodRouter.get(
+  '/gm/export',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const now = new Date();
+    const query = req.query as Record<string, unknown>;
+
+    const options = validateWith<{ format: 'csv' | 'pdf'; dataset: 'daily' | 'weekly' }>(exportQuerySchema, query);
+    if (!options.ok) return invalid(res, options.errors);
+    const parsed = parseReportFilters(query, lastDaysWindow(now, 28));
+    if (!parsed.ok) return invalid(res, parsed.errors);
+
+    const overview = await buildGmOverview(ctx.client, parsed.value, now);
+    const table = buildExportTable(overview, options.value.dataset);
+    const { format } = options.value;
+    const stem = `sendo-eod-${table.dataset}-${parsed.value.from}-to-${parsed.value.to}`;
+
+    // Audit line without personal data: who exported what, for which range and how many rows.
+    console.info('[eod] GM export', {
+      userId: ctx.userId,
+      dataset: table.dataset,
+      format,
+      from: parsed.value.from,
+      to: parsed.value.to,
+      rows: table.rows.length,
+    });
+
+    if (format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${stem}.csv"`);
+      res.send(toCsv(table.headers, table.rows));
+      return;
+    }
+
+    const pdf = await renderPdf(table);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${stem}.pdf"`);
+    res.send(pdf);
+  }),
+);
