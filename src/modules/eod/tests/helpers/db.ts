@@ -79,10 +79,11 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authen
 
 const ROSTER_SQL = `
 INSERT INTO public.users (id, email, first_name, is_admin, is_super_admin) VALUES
-  ('${USERS.gm}', 'gm@example.test', 'Emperor', true, true),
+  ('${USERS.gm}', 'enwonontuk20@gmail.com', 'Emperor', true, true),
   ('${USERS.uyo}', 'uyo@example.test', 'Uyo Admin', true, false),
   ('${USERS.calabar}', 'calabar@example.test', 'Calabar Admin', true, false),
-  ('${USERS.engineer}', 'engineer@example.test', 'Engineer', true, false),
+  -- The Engineer is a super admin (for the admin console) but must NOT get GM access.
+  ('${USERS.engineer}', 'engineer@example.test', 'Engineer', true, true),
   ('${USERS.outsider}', 'outsider@example.test', 'Outsider', true, false),
   ('${USERS.inactiveCalabar}', 'inactive@example.test', 'Inactive', true, false);
 

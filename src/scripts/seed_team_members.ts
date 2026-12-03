@@ -11,7 +11,7 @@
  *   pulse_role: city_admin (needs city Uyo or Calabar) or engineer (city must be "-" or empty)
  *
  * Environment (server-side only, never sent to the browser):
- *   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+ *   SUPABASE_URL, SUPABASE_SECRET_KEY
  *
  * Idempotent: re-running updates the same roster rows. Emails with no Sendo account, or
  * accounts that are not admins yet, are reported and skipped. Create the account first, then
@@ -71,9 +71,9 @@ function readMemberArgs(argv: string[]): string[] {
 
 async function main(): Promise<void> {
   const url = process.env.SUPABASE_URL?.trim();
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const serviceKey = process.env.SUPABASE_SECRET_KEY?.trim();
   if (!url || !serviceKey) {
-    console.error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in the environment.');
+    console.error('SUPABASE_URL and SUPABASE_SECRET_KEY must be set in the environment.');
     process.exit(1);
   }
 
