@@ -69,7 +69,7 @@ describe('PDF rendering', () => {
   const table: ExportTable = {
     dataset: 'daily',
     title: 'EOD Pulse: daily',
-    subtitle: '2026-11-30 to 2026-12-03 (Africa/Lagos)',
+    subtitle: '2026-11-30 to 2026-12-03 (West African Time)',
     headers: ['Date', 'Name', 'Merchants contacted', 'Issues faced'],
     widths: [10, 12, 8, 20],
     rows: Array.from({ length: 220 }, (_, i) => [

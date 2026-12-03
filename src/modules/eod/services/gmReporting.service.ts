@@ -11,7 +11,7 @@ import { CITIES, City, NONE_TEXT, PulseRole } from '../eod.constants';
 import { toEodError } from '../eod.errors';
 import {
   computeCoverage,
-  lastDaysWindow,
+  sinceLaunchWindow,
   PulseCoverage,
   priorityTiming,
   PriorityTiming,
@@ -510,9 +510,9 @@ export async function buildGmOverview(
   };
 }
 
-/** GM Home: the last 14 days at a glance, plus every open priority (not only the current week). */
+/** GM Home: everything since launch at a glance, plus every open priority (not only the current week). */
 export async function buildGmHome(client: SupabaseClient, now: Date) {
-  const window = lastDaysWindow(now, 14);
+  const window = sinceLaunchWindow(now);
   const overview = await buildGmOverview(
     client,
     { from: window.from, to: window.to },

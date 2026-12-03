@@ -1,11 +1,11 @@
 /**
  * Pure coverage rules for pulses, weekly reports and priorities.
  *
- * Key rule: a missing record is "missing", never a zero submission. The 8:00 PM Lagos cutoff is a marker,
+ * Key rule: a missing record is "missing", never a zero submission. The 8:00 PM West African Time cutoff is a marker,
  * not a lock: today is "due" until 21:00 and "overdue" from 21:00 to midnight (still accepted, and labelled
  * late when submitted). A day with nothing submitted is "missing" only once it is over.
  */
-import { PriorityStatus } from './eod.constants';
+import { EARLIEST_REPORT_DATE, PriorityStatus } from './eod.constants';
 import {
   addCalendarDays,
   expectedReportingDaysBetween,
@@ -138,7 +138,16 @@ export function currentWeekSunday(now: Date): string {
   return sundayOf(currentWeekStart(now));
 }
 
-/** Inclusive "last N days" window ending today (Lagos). */
+/**
+ * Everything from the launch day to today (West African Time). The reporting views default to this,
+ * never to a fixed number of days. Before launch it collapses to today, which has no reporting days.
+ */
+export function sinceLaunchWindow(now: Date): { from: string; to: string } {
+  const to = lagosDateOf(now);
+  return { from: to < EARLIEST_REPORT_DATE ? to : EARLIEST_REPORT_DATE, to };
+}
+
+/** Inclusive "last N days" window ending today (West African Time). */
 export function lastDaysWindow(now: Date, days: number): { from: string; to: string } {
   const to = lagosDateOf(now);
   return { from: addCalendarDays(to, -(days - 1)), to };

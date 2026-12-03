@@ -115,7 +115,7 @@ export function renderPdf(table: ExportTable): Promise<Buffer> {
     .fontSize(7)
     .fillColor('#4b5563')
     .text(
-      'Blank cells mean not submitted or not applicable. They are not zero. Missing = no record after the 8:00 PM Lagos cutoff.',
+      'Blank cells mean not submitted or not applicable. They are not zero. Missing = no record after the 8:00 PM West African Time cutoff.',
       MARGIN,
       MARGIN + 32,
       { lineBreak: false },
@@ -165,7 +165,7 @@ export function renderPdf(table: ExportTable): Promise<Buffer> {
       .font('Body')
       .fontSize(7)
       .fillColor('#6b7280')
-      .text(`SENDO Admin · ${table.title} · Africa/Lagos · Confidential`, MARGIN, doc.page.height - 16, {
+      .text(`SENDO Admin · ${table.title} · West African Time (WAT) · Confidential`, MARGIN, doc.page.height - 16, {
         lineBreak: false,
       });
     doc.text(`Page ${i + 1} of ${pageCount}`, MARGIN, doc.page.height - 16, {

@@ -37,7 +37,7 @@ function dailyTable(overview: GmOverview): ExportTable {
     overview.pulses.map((p) => [`${p.user_id}|${p.report_date}`, p]),
   );
   const headers = [
-    'Reporting date (Lagos)',
+    'Reporting date (WAT)',
     'Name',
     'Role',
     'City',
@@ -77,7 +77,7 @@ function dailyTable(overview: GmOverview): ExportTable {
   return {
     dataset: 'daily',
     title: 'EOD Pulse: daily',
-    subtitle: `${overview.filters.from} to ${overview.filters.to} (Africa/Lagos)`,
+    subtitle: `${overview.filters.from} to ${overview.filters.to} (West African Time)`,
     headers,
     rows,
     widths: [9, 12, 8, 6, 8, 5, 7, 7, 7, 7, 14, 14, 14, 9],
@@ -129,8 +129,8 @@ function recurringCount(report: WeeklyReport | null): number | string {
 
 function weeklyTable(overview: GmOverview): ExportTable {
   const headers = [
-    'Week start (Mon, Lagos)',
-    'Week end (Sat, Lagos)',
+    'Week start (Mon, WAT)',
+    'Week end (Sat, WAT)',
     'Name',
     'Role',
     'City',
@@ -196,7 +196,7 @@ function weeklyTable(overview: GmOverview): ExportTable {
   return {
     dataset: 'weekly',
     title: 'EOD Pulse: weekly reports',
-    subtitle: `${overview.filters.from} to ${overview.filters.to} (Africa/Lagos)`,
+    subtitle: `${overview.filters.from} to ${overview.filters.to} (West African Time)`,
     headers,
     rows,
     widths: [8, 8, 10, 8, 6, 6, 4, 5, 5, 6, 6, 6, 6, 6, 5, 10, 12, 5, 10, 10, 10, 10, 12, 12, 6, 5, 9],

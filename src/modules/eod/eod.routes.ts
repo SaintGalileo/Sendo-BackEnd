@@ -34,10 +34,9 @@ import {
   validateWith,
   weekStartParam,
 } from './eod.validation';
-import { PULSE_WINDOW_DAYS } from './eod.constants';
 import { loadRosterMember } from './services/gmEdit.service';
 import { lagosDateOf } from './lagosTime';
-import { lastDaysWindow, computeCoverage, priorityTiming } from './coverage';
+import { sinceLaunchWindow, computeCoverage, priorityTiming } from './coverage';
 import {
   assertReportingDateAllowed,
   CityAdminPulseValues,
@@ -145,7 +144,7 @@ eodRouter.get(
   handle(async (req, res) => {
     const ctx = getEod(res);
     const now = new Date();
-    const parsed = parseReportFilters(req.query as Record<string, unknown>, lastDaysWindow(now, PULSE_WINDOW_DAYS));
+    const parsed = parseReportFilters(req.query as Record<string, unknown>, sinceLaunchWindow(now));
     if (!parsed.ok) return invalid(res, parsed.errors);
 
     const { from, to } = parsed.value;
@@ -157,7 +156,6 @@ eodRouter.get(
         today: lagosDateOf(now),
         from,
         to,
-        windowDays: PULSE_WINDOW_DAYS,
         pulses,
         coverage: computeCoverage(
           from,
@@ -321,7 +319,7 @@ eodRouter.get(
   handle(async (req, res) => {
     const ctx = getEod(res);
     const now = new Date();
-    const parsed = parseReportFilters(req.query as Record<string, unknown>, lastDaysWindow(now, 28));
+    const parsed = parseReportFilters(req.query as Record<string, unknown>, sinceLaunchWindow(now));
     if (!parsed.ok) return invalid(res, parsed.errors);
     const overview = await buildGmOverview(ctx.client, parsed.value, now);
     res.json({ success: true, data: overview });
@@ -335,7 +333,7 @@ eodRouter.get(
     const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
     if (!userId.ok) return invalid(res, userId.errors);
     const now = new Date();
-    const parsed = parseReportFilters(req.query as Record<string, unknown>, lastDaysWindow(now, 56));
+    const parsed = parseReportFilters(req.query as Record<string, unknown>, sinceLaunchWindow(now));
     if (!parsed.ok) return invalid(res, parsed.errors);
     const history = await buildPersonHistory(ctx.client, userId.value, parsed.value, now);
     res.json({ success: true, data: history });
@@ -450,7 +448,7 @@ eodRouter.get(
 
     const options = validateWith<{ format: 'csv' | 'pdf'; dataset: 'daily' | 'weekly' }>(exportQuerySchema, query);
     if (!options.ok) return invalid(res, options.errors);
-    const parsed = parseReportFilters(query, lastDaysWindow(now, 28));
+    const parsed = parseReportFilters(query, sinceLaunchWindow(now));
     if (!parsed.ok) return invalid(res, parsed.errors);
 
     const overview = await buildGmOverview(ctx.client, parsed.value, now);

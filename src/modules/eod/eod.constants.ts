@@ -1,7 +1,7 @@
 /** Shared constants for the EOD Pulse and GM reporting module. Keep in step with the migrations. */
 
 export const LAGOS_TIMEZONE = 'Africa/Lagos';
-export const LAGOS_LABEL = 'Africa/Lagos (WAT, UTC+1)';
+export const LAGOS_LABEL = 'West African Time (WAT, UTC+1)';
 
 export const CITIES = ['Calabar', 'Uyo'] as const;
 export type City = (typeof CITIES)[number];
@@ -19,9 +19,9 @@ export type WeeklyStatus = (typeof WEEKLY_STATUSES)[number];
 export const TASK_STATUSES = ['done', 'in_progress', 'blocked'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
-/** Daily pulses are due at 8:00 PM Lagos time on each Monday-Saturday reporting day. */
+/** Daily pulses are due at 8:00 PM West African Time on each Monday-Saturday reporting day. */
 export const PULSE_DUE_TIME = '20:00';
-/** Weekly reports are due Sunday 8:00 PM Lagos time for the Monday-Saturday week. */
+/** Weekly reports are due Sunday 8:00 PM West African Time for the Monday-Saturday week. */
 export const WEEKLY_DUE_TIME = '20:00';
 /**
  * The 8:00 PM cutoff is a marker, not a lock. 20:00 to this time is on time. A first submission after
@@ -34,10 +34,9 @@ export const MAX_DAILY_ENGINEER_TEXT = 2000;
 export const MAX_DAILY_ISSUES_TEXT = 2000;
 
 /**
- * The daily list shows this many days back. A roster member may record only today's pulse, and only
- * the current week's report: once the day or week is over, only the GM can change it.
+ * A roster member may record only today's pulse, and only the current week's report: once the day or
+ * week is over, only the GM can change it. The GM can log any day or week since launch, however late.
  */
-export const PULSE_WINDOW_DAYS = 14;
 
 export const MAX_COUNT = 100000;
 export const MAX_WEEKLY_COUNT = 1000;
