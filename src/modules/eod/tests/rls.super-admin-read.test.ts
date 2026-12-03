@@ -6,11 +6,13 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { addDays, lagosToday, mondayOf, reportingDaysInWindow } from './helpers/time';
+import { lagosToday, mondayOf } from './helpers/time';
 import { asOwner, asUser, createEodDatabase, USERS } from './helpers/db';
 
-const [DAY_UYO, DAY_CALABAR, DAY_ENGINEER] = reportingDaysInWindow();
-const WEEK = addDays(mondayOf(lagosToday()), -7);
+// Roster members may record only today and the current week, so every seeded roster record uses them.
+const TODAY = lagosToday();
+const [DAY_UYO, DAY_CALABAR, DAY_ENGINEER] = [TODAY, TODAY, TODAY];
+const WEEK = mondayOf(TODAY);
 
 describe('super admin read access (EOD)', () => {
   let db: PGlite;

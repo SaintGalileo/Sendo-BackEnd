@@ -20,10 +20,11 @@ export const PULSE_DUE_TIME = '20:00';
 /** Weekly reports are due Sunday 8:00 PM Lagos time for the Monday-Saturday week. */
 export const WEEKLY_DUE_TIME = '20:00';
 
-/** A daily pulse may be recorded for today or up to this many days back. */
+/**
+ * The daily list shows this many days back. A roster member may record only today's pulse, and only
+ * the current week's report: once the day or week is over, only the GM can change it.
+ */
 export const PULSE_WINDOW_DAYS = 14;
-/** A weekly report may be recorded for the current week or up to this many weeks back. */
-export const WEEKLY_WINDOW_WEEKS = 8;
 
 export const MAX_COUNT = 100000;
 export const MAX_WEEKLY_COUNT = 1000;

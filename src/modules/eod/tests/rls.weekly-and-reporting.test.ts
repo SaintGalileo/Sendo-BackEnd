@@ -17,9 +17,9 @@ afterAll(async () => {
   await db.close();
 });
 
-// Last full Monday-Saturday week, always inside the daily and weekly windows.
+// The current Monday-Sunday week: the only week a roster member may record.
 const THIS_MONDAY = mondayOf(lagosToday());
-const WEEK = addDays(THIS_MONDAY, -7);
+const WEEK = THIS_MONDAY;
 const WED = addDays(WEEK, 2);
 const THU = addDays(WEEK, 3);
 
@@ -97,7 +97,7 @@ describe('weekly_reports: owner access', () => {
     await asUser(db, 'uyo');
     await expect(
       db.query(`INSERT INTO public.weekly_reports (user_id, week_start_date) VALUES ($1, $2)`, [USERS.uyo, WED]),
-    ).rejects.toThrow(/weekly_reports_monday/);
+    ).rejects.toThrow(/must start on a Monday/);
   });
 
   it('rejects a week in the future', async () => {
@@ -107,7 +107,7 @@ describe('weekly_reports: owner access', () => {
         USERS.uyo,
         addDays(THIS_MONDAY, 7),
       ]),
-    ).rejects.toThrow(/8-week window/);
+    ).rejects.toThrow(/future week/);
   });
 
   it('rejects City Admin fields on an Engineer report (role shape)', async () => {
@@ -158,19 +158,18 @@ describe('weekly_reports: owner access', () => {
 
 describe('eod_pulse_week_rollups and eod_orders_completed', () => {
   it('seeds daily pulses for the reporting week', async () => {
-    await asUser(db, 'uyo');
+    // A roster member records only today, so the earlier days of this week are entered by the GM (a late entry).
+    await asUser(db, 'gm');
     await db.query(
       `INSERT INTO public.daily_pulses (user_id, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced)
        VALUES ($1, $2, 3, 1, 4, 0, 'None'), ($1, $3, 4, 2, 5, 1, 'None')`,
       [USERS.uyo, WEEK, WED],
     );
-    await asUser(db, 'calabar');
     await db.query(
       `INSERT INTO public.daily_pulses (user_id, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced)
        VALUES ($1, $2, 10, 0, 0, 0, 'None')`,
       [USERS.calabar, WEEK],
     );
-    await asUser(db, 'engineer');
     await db.query(
       `INSERT INTO public.daily_pulses (user_id, report_date, worked_on, challenges)
        VALUES ($1, $2, 'Payout export', 'None')`,
@@ -255,6 +254,45 @@ describe('eod_pulse_week_rollups and eod_orders_completed', () => {
     );
     expect(res.rows[0].engineer_entries).toBe(1);
     expect(res.rows[0].merchants_contacted).toBeNull();
+  });
+});
+
+describe('weekly_reports: a finished week is locked to the GM', () => {
+  const LAST_WEEK = addDays(THIS_MONDAY, -7);
+
+  it('the GM records a late report for a City Admin', async () => {
+    await asUser(db, 'gm');
+    const res = await db.query<{ id: string }>(
+      `INSERT INTO public.weekly_reports (user_id, week_start_date, couriers_verified) VALUES ($1, $2, 7) RETURNING id`,
+      [USERS.uyo, LAST_WEEK],
+    );
+    expect(res.rows).toHaveLength(1);
+  });
+
+  it('a City Admin cannot change that week once it is over', async () => {
+    await asUser(db, 'uyo');
+    await expect(
+      db.query(`UPDATE public.weekly_reports SET slowed_progress = 'Too late' WHERE user_id = $1 AND week_start_date = $2`, [
+        USERS.uyo,
+        LAST_WEEK,
+      ]),
+    ).rejects.toThrow(/This week is over/);
+  });
+
+  it('an Engineer cannot start a report for a finished week', async () => {
+    await asUser(db, 'engineer');
+    await expect(
+      db.query(`INSERT INTO public.weekly_reports (user_id, week_start_date) VALUES ($1, $2)`, [USERS.engineer, LAST_WEEK]),
+    ).rejects.toThrow(/This week is over/);
+  });
+
+  it('the GM still corrects that week', async () => {
+    await asUser(db, 'gm');
+    const edit = await db.query(
+      `UPDATE public.weekly_reports SET slowed_progress = 'Corrected by GM' WHERE user_id = $1 AND week_start_date = $2`,
+      [USERS.uyo, LAST_WEEK],
+    );
+    expect(edit.affectedRows).toBe(1);
   });
 });
 

@@ -4,9 +4,9 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { EARLIEST_REPORT_DATE, PulseRole, PULSE_WINDOW_DAYS } from '../eod.constants';
+import { EARLIEST_REPORT_DATE, PulseRole } from '../eod.constants';
 import { EodHttpError, toEodError } from '../eod.errors';
-import { addCalendarDays, isReportingDay, lagosDateOf } from '../lagosTime';
+import { isReportingDay, lagosDateOf } from '../lagosTime';
 
 export const PULSE_COLUMNS =
   'id, user_id, pulse_role, city, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced, worked_on, challenges, created_at, updated_at';
@@ -30,17 +30,16 @@ export interface DailyPulse {
 
 /**
  * Returns the reason a pulse date cannot be recorded, or null when it can.
- * The GM may act on any date from the launch floor onwards (no 14-day window), but never on a
- * future date or a Sunday. The database enforces the same rules.
+ * A roster member records only today's pulse: once the day is over, only the GM can change it.
+ * The GM may act on any date from the launch floor onwards, but never on a future date or a Sunday.
+ * The database enforces the same rules.
  */
 export function pulseDateProblem(reportDate: string, now: Date, options: { gm?: boolean } = {}): string | null {
   const today = lagosDateOf(now);
   if (!isReportingDay(reportDate)) return 'Reporting day must be Monday to Saturday.';
   if (reportDate < EARLIEST_REPORT_DATE) return 'Reports can be recorded from 2 December 2026.';
   if (reportDate > today) return 'You cannot submit a pulse for a future date.';
-  if (!options.gm && reportDate < addCalendarDays(today, -PULSE_WINDOW_DAYS)) {
-    return `Pulses can be recorded up to ${PULSE_WINDOW_DAYS} days back.`;
-  }
+  if (!options.gm && reportDate < today) return 'This day is over. Only the GM can change it.';
   return null;
 }
 

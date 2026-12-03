@@ -1,7 +1,8 @@
 /**
  * Launch floor: no report before 2 December 2026. A weekly report is due on its Sunday, so its Sunday
  * must be on or after 2 December.
- * The GM may skip the owner windows (14 days, 8 weeks) but never the floor or the future rule.
+ * A roster member records only the current period (today's pulse, this week's report). The GM may act
+ * on any period from the floor onwards, but never on a future date.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -16,14 +17,23 @@ describe('daily pulse floor', () => {
     expect(pulseDateProblem('2026-11-30', at('2026-12-03'), { gm: true })).toMatch(/from 2 December 2026/);
   });
 
-  it('accepts 2 December 2026 itself (a Wednesday)', () => {
-    expect(pulseDateProblem('2026-12-02', at('2026-12-03'))).toBeNull();
+  it('accepts 2 December 2026 itself (a Wednesday) for the GM', () => {
+    expect(pulseDateProblem('2026-12-02', at('2026-12-02'), { gm: true })).toBeNull();
+  });
+});
+
+describe('daily pulse: only today is open to a roster member', () => {
+  it('accepts today for a roster member', () => {
+    expect(pulseDateProblem('2026-12-23', at('2026-12-23'))).toBeNull();
   });
 
-  it('applies the 14-day window to owners, but not to the GM', () => {
-    // 2 December is 18 days before 20 December: outside an owner's window, inside the GM's.
-    expect(pulseDateProblem('2026-12-02', at('2026-12-20'))).toMatch(/up to 14 days back/);
-    expect(pulseDateProblem('2026-12-02', at('2026-12-20'), { gm: true })).toBeNull();
+  it('locks a day once it is over, for a roster member', () => {
+    expect(pulseDateProblem('2026-12-22', at('2026-12-23'))).toMatch(/This day is over. Only the GM can change it./);
+  });
+
+  it('lets the GM act on a finished day', () => {
+    expect(pulseDateProblem('2026-12-22', at('2026-12-23'), { gm: true })).toBeNull();
+    expect(pulseDateProblem('2026-12-02', at('2026-12-23'), { gm: true })).toBeNull();
   });
 
   it('still rejects future dates and Sundays for the GM', () => {
@@ -39,19 +49,28 @@ describe('weekly report floor (the week is due on its Sunday)', () => {
     expect(weekProblem('2026-11-23', at('2026-12-03'), { gm: true })).toMatch(/from 2 December 2026/);
   });
 
-  it('accepts the week of 30 November 2026, which ends on Sunday 6 December', () => {
-    expect(weekProblem('2026-11-30', at('2026-12-03'))).toBeNull();
-    expect(weekProblem('2026-11-30', at('2026-12-07'))).toBeNull();
-  });
-
-  it('applies the 8-week window to owners, but not to the GM', () => {
-    // Monday 8 February 2027 minus 8 weeks is 14 December 2026, so 30 November is outside an owner's window.
-    expect(weekProblem('2026-11-30', at('2027-02-08'))).toMatch(/up to 8 weeks back/);
-    expect(weekProblem('2026-11-30', at('2027-02-08'), { gm: true })).toBeNull();
+  it('accepts the week of 30 November 2026 while it is current (it ends on Sunday 6 December)', () => {
+    expect(weekProblem('2026-11-30', at('2026-12-06'))).toBeNull();
   });
 
   it('rejects a non-Monday and a future week', () => {
     expect(weekProblem('2026-12-08', at('2026-12-16'))).toMatch(/Monday/);
     expect(weekProblem('2026-12-28', at('2026-12-16'), { gm: true })).toMatch(/future week/);
+  });
+});
+
+describe('weekly report: only the current week is open to a roster member', () => {
+  it('accepts the current week for a roster member', () => {
+    // Monday 21 December 2026 starts the week that contains Wednesday 23 December.
+    expect(weekProblem('2026-12-21', at('2026-12-23'))).toBeNull();
+  });
+
+  it('locks a week once it is over, for a roster member', () => {
+    expect(weekProblem('2026-12-14', at('2026-12-23'))).toMatch(/This week is over. Only the GM can change it./);
+  });
+
+  it('lets the GM act on a finished week', () => {
+    expect(weekProblem('2026-12-14', at('2026-12-23'), { gm: true })).toBeNull();
+    expect(weekProblem('2026-11-30', at('2027-02-08'), { gm: true })).toBeNull();
   });
 });

@@ -4,11 +4,10 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { EARLIEST_REPORT_DATE, PulseRole, WEEKLY_WINDOW_WEEKS } from '../eod.constants';
+import { EARLIEST_REPORT_DATE, PulseRole } from '../eod.constants';
 import { EodHttpError, toEodError } from '../eod.errors';
 import { computeCoverage, weeklyDisplayStatus, WeeklyDisplayStatus } from '../coverage';
 import {
-  addCalendarDays,
   isMonday,
   lagosDateOf,
   mondayOf,
@@ -43,23 +42,22 @@ export interface WeeklyReport {
 const WEEKLY_COLUMNS = '*';
 
 /**
- * Returns the reason a week cannot be recorded, or null when it can. The GM skips only the 8-week
- * window; the launch floor and the future-week rule apply to everyone. The database enforces the same rules.
+ * Returns the reason a week cannot be recorded, or null when it can. A roster member records only the
+ * current week: once the week is over, only the GM can change it. The launch floor and the future-week
+ * rule apply to everyone. The database enforces the same rules.
  */
 export function weekProblem(weekStart: string, now: Date, options: { gm?: boolean } = {}): string | null {
   if (!isMonday(weekStart)) return 'The reporting week must start on a Monday.';
   if (sundayOf(weekStart) < EARLIEST_REPORT_DATE) return 'Reports can be recorded from 2 December 2026.';
   const currentMonday = mondayOf(lagosDateOf(now));
   if (weekStart > currentMonday) return 'You cannot submit a report for a future week.';
-  if (!options.gm && weekStart < addCalendarDays(currentMonday, -7 * WEEKLY_WINDOW_WEEKS)) {
-    return `Weekly reports can be recorded up to ${WEEKLY_WINDOW_WEEKS} weeks back.`;
-  }
+  if (!options.gm && weekStart < currentMonday) return 'This week is over. Only the GM can change it.';
   return null;
 }
 
 /**
- * Throws when a week cannot be recorded. The GM may act on any week from the launch floor onwards
- * (no 8-week window), but never on a future week. The database enforces the same rules.
+ * Throws when a week cannot be recorded. The GM may act on any week from the launch floor onwards,
+ * but never on a future week. The database enforces the same rules.
  */
 export function assertWeekAllowed(weekStart: string, now: Date, options: { gm?: boolean } = {}): void {
   const problem = weekProblem(weekStart, now, options);
@@ -224,7 +222,7 @@ export async function buildOwnWeeklyView(
         ? 'Submitted. You can still edit this report until the week closes.'
         : isCurrentWeek
           ? 'Review your week on Sunday. Daily totals are filled in automatically.'
-          : 'This week is closed. Late submissions are still accepted within the window.',
+          : 'This week is closed. Only the GM can change it.',
     },
     report,
     coverage: {

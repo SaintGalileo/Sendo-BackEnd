@@ -160,7 +160,7 @@ describe('daily_pulses: isolation between users', () => {
 
   it('Uyo City Admin cannot insert a pulse on behalf of Calabar', async () => {
     await asUser(db, 'uyo');
-    await expect(insertCityAdminPulse('calabar', DAY_B)).rejects.toThrow(/row-level security/);
+    await expect(insertCityAdminPulse('calabar', DAY_A)).rejects.toThrow(/row-level security/);
   });
 
   it('a pulse can only be created by an active team member', async () => {
@@ -196,7 +196,7 @@ describe('daily_pulses: Engineer', () => {
       db.query(
         `INSERT INTO public.daily_pulses (user_id, report_date, worked_on, challenges, merchants_contacted)
          VALUES ($1, $2, 'x', 'None', 3)`,
-        [USERS.engineer, DAY_B],
+        [USERS.engineer, DAY_A],
       ),
     ).rejects.toThrow(/daily_pulses_role_shape/);
   });
@@ -217,25 +217,25 @@ describe('daily_pulses: reporting-date rules', () => {
   it('rejects Sunday as a reporting date (Monday to Saturday only)', async () => {
     if (!SUNDAY) throw new Error('no Sunday in window');
     await asUser(db, 'uyo');
-    await expect(insertCityAdminPulse('uyo', SUNDAY)).rejects.toThrow(/daily_pulses_reporting_day/);
+    await expect(insertCityAdminPulse('uyo', SUNDAY)).rejects.toThrow(/Monday to Saturday/);
   });
 
   it('rejects a future reporting date', async () => {
     await asUser(db, 'uyo');
-    await expect(insertCityAdminPulse('uyo', addDays(lagosToday(), 1))).rejects.toThrow(/14-day window/);
+    await expect(insertCityAdminPulse('uyo', addDays(lagosToday(), 1))).rejects.toThrow(/future date/);
   });
 
-  it('rejects a reporting date older than 14 days', async () => {
+  it('rejects yesterday for a City Admin: a finished day is locked', async () => {
     await asUser(db, 'uyo');
-    await expect(insertCityAdminPulse('uyo', addDays(lagosToday(), -15))).rejects.toThrow(/14-day window/);
+    await expect(insertCityAdminPulse('uyo', addDays(lagosToday(), -1))).rejects.toThrow(/This day is over/);
   });
 
   it('rejects negative, fractional and oversized counts at the database layer', async () => {
     await asUser(db, 'uyo');
-    await expect(insertCityAdminPulse('uyo', DAY_B, { merchants_contacted: -1 })).rejects.toThrow(
+    await expect(insertCityAdminPulse('uyo', DAY_A, { merchants_contacted: -1 })).rejects.toThrow(
       /daily_pulses_merchants_contacted_check/,
     );
-    await expect(insertCityAdminPulse('uyo', DAY_B, { merchants_contacted: 100001 })).rejects.toThrow(
+    await expect(insertCityAdminPulse('uyo', DAY_A, { merchants_contacted: 100001 })).rejects.toThrow(
       /daily_pulses_merchants_contacted_check/,
     );
   });
@@ -277,5 +277,37 @@ describe('daily_pulses: other roles and anonymous access', () => {
         [USERS.gm, DAY_B],
       ),
     ).rejects.toThrow(/Not an active EOD team member/);
+  });
+});
+
+describe('daily_pulses: a finished day is locked to the GM', () => {
+  it('the GM records a missed day for a City Admin', async () => {
+    await asUser(db, 'gm');
+    const res = await db.query<{ id: string }>(
+      `INSERT INTO public.daily_pulses (user_id, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced)
+       VALUES ($1, $2, 2, 0, 1, 0, 'Missed on the day')
+       RETURNING id`,
+      [USERS.uyo, DAY_B],
+    );
+    expect(res.rows).toHaveLength(1);
+  });
+
+  it('the City Admin cannot change that day once it is over', async () => {
+    await asUser(db, 'uyo');
+    await expect(
+      db.query(`UPDATE public.daily_pulses SET issues_faced = 'Too late' WHERE user_id = $1 AND report_date = $2`, [
+        USERS.uyo,
+        DAY_B,
+      ]),
+    ).rejects.toThrow(/This day is over/);
+  });
+
+  it('the GM still corrects that day', async () => {
+    await asUser(db, 'gm');
+    const edit = await db.query(
+      `UPDATE public.daily_pulses SET issues_faced = 'Corrected by GM' WHERE user_id = $1 AND report_date = $2`,
+      [USERS.uyo, DAY_B],
+    );
+    expect(edit.affectedRows).toBe(1);
   });
 });

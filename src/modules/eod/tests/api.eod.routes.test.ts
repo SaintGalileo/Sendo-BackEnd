@@ -94,11 +94,9 @@ function lagosToday(): string {
   return lagosDateOf(new Date());
 }
 
-/** The most recent Monday-Saturday day strictly before today (Lagos). */
-function recentReportingDay(): string {
-  let day = addCalendarDays(lagosToday(), -1);
-  while (!isReportingDay(day)) day = addCalendarDays(day, -1);
-  return day;
+/** Today (Lagos): the only day a roster member may record. The daily suite pins today to a Wednesday. */
+function openReportingDay(): string {
+  return lagosToday();
 }
 
 /** The next Monday-Saturday day after today (Lagos). */
@@ -207,8 +205,17 @@ describe('authentication and roles', () => {
 });
 
 describe('daily pulses', () => {
+  // Pin the clock: a roster member may record only today, so the suite needs a fixed "today".
+  beforeAll(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-23T10:00:00Z'));
+  });
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
   it('returns 403 for an admin who is not on the roster', async () => {
-    const res = await call('PUT', `/eod/pulses/${recentReportingDay()}`, {
+    const res = await call('PUT', `/eod/pulses/${openReportingDay()}`, {
       token: tokens.admin(),
       body: VALID_CITY_ADMIN_PULSE,
     });
@@ -218,7 +225,7 @@ describe('daily pulses', () => {
 
   it('rejects user_id in the body with 400 and writes nothing', async () => {
     state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
-    const res = await call('PUT', `/eod/pulses/${recentReportingDay()}`, {
+    const res = await call('PUT', `/eod/pulses/${openReportingDay()}`, {
       token: tokens.uyo(),
       body: { ...VALID_CITY_ADMIN_PULSE, user_id: UID_GM },
     });
@@ -229,7 +236,7 @@ describe('daily pulses', () => {
 
   it('rejects a body with role or city fields the caller does not own', async () => {
     state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
-    const res = await call('PUT', `/eod/pulses/${recentReportingDay()}`, {
+    const res = await call('PUT', `/eod/pulses/${openReportingDay()}`, {
       token: tokens.uyo(),
       body: { ...VALID_CITY_ADMIN_PULSE, city: 'Calabar', pulse_role: 'engineer' },
     });
@@ -239,14 +246,14 @@ describe('daily pulses', () => {
 
   it('rejects engineer fields on a City Admin body, and City Admin fields on an Engineer body', async () => {
     state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
-    const engineerBody = await call('PUT', `/eod/pulses/${recentReportingDay()}`, {
+    const engineerBody = await call('PUT', `/eod/pulses/${openReportingDay()}`, {
       token: tokens.uyo(),
       body: { worked_on: 'Checkout' },
     });
     expect(engineerBody.status).toBe(400);
 
     state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'engineer', city: null, display_name: 'Mr. Daniel', active: true };
-    const cityBody = await call('PUT', `/eod/pulses/${recentReportingDay()}`, {
+    const cityBody = await call('PUT', `/eod/pulses/${openReportingDay()}`, {
       token: tokens.uyo(),
       body: VALID_CITY_ADMIN_PULSE,
     });
@@ -267,9 +274,18 @@ describe('daily pulses', () => {
     expect(state.writes).toHaveLength(0);
   });
 
+  it('a City Admin cannot record yesterday: the day is over and only the GM can change it', async () => {
+    state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
+    const yesterday = addCalendarDays(lagosToday(), -1);
+    const res = await call('PUT', `/eod/pulses/${yesterday}`, { token: tokens.uyo(), body: VALID_CITY_ADMIN_PULSE });
+    expect(res.status).toBe(422);
+    expect(JSON.stringify(res.json)).toMatch(/This day is over. Only the GM can change it./);
+    expect(state.writes).toHaveLength(0);
+  });
+
   it('saves a valid City Admin pulse, takes identity from the token and defaults issues to None', async () => {
     state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
-    const res = await call('PUT', `/eod/pulses/${recentReportingDay()}`, {
+    const res = await call('PUT', `/eod/pulses/${openReportingDay()}`, {
       token: tokens.uyo(),
       body: { ...VALID_CITY_ADMIN_PULSE, issues_faced: undefined },
     });
@@ -330,7 +346,7 @@ describe('super-admin read access and GM-only writes', () => {
     expect(post.status).toBe(403);
     const roster = await call('PUT', `/eod/gm/team/${UID_UYO}`, { token: tokens.reader(), body: {} });
     expect(roster.status).toBe(403);
-    const edit = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${recentReportingDay()}`, {
+    const edit = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${openReportingDay()}`, {
       token: tokens.reader(),
       body: VALID_CITY_ADMIN_PULSE,
     });
@@ -347,7 +363,7 @@ describe('super-admin read access and GM-only writes', () => {
   it('the GM corrects a roster member pulse, and the write is attributed to that member', async () => {
     state.isGm = true;
     state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
-    const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${recentReportingDay()}`, {
+    const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${openReportingDay()}`, {
       token: tokens.gm(),
       body: VALID_CITY_ADMIN_PULSE,
     });
@@ -372,7 +388,7 @@ describe('super-admin read access and GM-only writes', () => {
   it('the GM edit route returns 404 for a user who is not on the roster', async () => {
     state.isGm = true;
     state.team = null;
-    const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${recentReportingDay()}`, {
+    const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${openReportingDay()}`, {
       token: tokens.gm(),
       body: VALID_CITY_ADMIN_PULSE,
     });
