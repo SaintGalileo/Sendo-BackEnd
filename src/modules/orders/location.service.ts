@@ -6,10 +6,9 @@ import { supabase } from '../../config/supabase';
 dotenv.config();
 
 export const BASE_DELIVERY_FEE = 1500;
-export const BASE_BICYCLE_FEE = 1100;
-export const BASE_DELIVERY_DISTANCE_KM = 3;
-export const PER_KM_DELIVERY_FEE = 200;
-export const PER_KM_BICYCLE_FEE = 150;
+export const BASE_BICYCLE_FEE = 1000;
+export const PER_KM_DELIVERY_FEE = 100;
+export const DELIVERY_SURCHARGE = 300;
 export const COURIER_EARNING_SHARE = 0.8;
 export const MAX_NEAREST_COURIER_PICKUP_KM = 30;
 
@@ -169,22 +168,15 @@ export class LocationService {
     /**
      * Calculates the delivery fee based on distance and ride type.
      * Pricing:
-     * - Bike (Faster): 1500 Naira base (up to 3km) + 200 Naira/km
-     * - Bicycle (Save): 1100 Naira base (up to 3km) + 150 Naira/km
+     * - Bike (Faster): ₦1,500 base + ₦100/km + ₦300 surcharge
+     * - Bicycle (Save): ₦1,000 base + ₦100/km + ₦300 surcharge
      */
     calculateDeliveryFee(distanceKm: number, rideType: DeliveryRideType = 'bike'): number {
         const safeDistance = Math.max(0, Number(distanceKm) || 0);
         const base = rideType === 'bicycle' ? BASE_BICYCLE_FEE : BASE_DELIVERY_FEE;
-        const perKm = rideType === 'bicycle' ? PER_KM_BICYCLE_FEE : PER_KM_DELIVERY_FEE;
+        const totalFee = base + (safeDistance * PER_KM_DELIVERY_FEE) + DELIVERY_SURCHARGE;
 
-        if (safeDistance <= BASE_DELIVERY_DISTANCE_KM) {
-            return base;
-        }
-
-        const additionalDistance = safeDistance - BASE_DELIVERY_DISTANCE_KM;
-        const totalFee = base + (additionalDistance * perKm);
-
-        // Round to nearest hundred (e.g., 2300, 2500)
+        // Round to nearest hundred (e.g., 1900, 2100)
         return Math.round(totalFee / 100) * 100;
     }
 
