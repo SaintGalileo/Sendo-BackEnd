@@ -2,6 +2,7 @@ import axios from 'axios';
 import { supabase } from '../../config/supabase';
 import { EmailService } from '../notifications/email.service';
 import { moduleToMerchantTypes, COMMERCIAL_MERCHANT_TYPES } from './moduleMerchantTypes';
+import { inspectionBlocksVerification } from '../../common/utils/kyc';
 import { normalizeScope } from './admin.scope';
 import {
     defaultServiceAreas,
@@ -452,6 +453,18 @@ export class AdminStoresService {
                         data: null,
                     };
                 }
+            }
+            if (!existing.verified_at && !force) {
+                // A merchant with a physical store is verified after its inspection is completed.
+                const { data: kycRow } = await supabase
+                    .from('merchant_verifications')
+                    .select('has_physical_store, inspection_status')
+                    .eq('merchant_id', id)
+                    .order('created_at', { ascending: false })
+                    .limit(1)
+                    .maybeSingle();
+                const blocked = inspectionBlocksVerification(kycRow);
+                if (blocked) return { success: false, message: blocked, data: null };
             }
             if (!existing.verified_at && force) {
                 forcedReason = requireAuditReason(reason) || requireAuditReason(audit?.reason);

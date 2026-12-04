@@ -125,3 +125,17 @@ export function validateInspection(raw: Record<string, unknown>): { ok: true; va
         },
     };
 }
+/**
+ * Verification of a merchant with a physical store waits for a completed inspection.
+ * Returns the reason it is blocked, or null when verification may go ahead.
+ * Merchants with no KYC submission, or no physical store, are never blocked.
+ */
+export function inspectionBlocksVerification(
+    v: { has_physical_store?: boolean | null; inspection_status?: string | null } | null | undefined,
+): string | null {
+    if (!v || v.has_physical_store !== true) return null;
+    const status = String(v.inspection_status || 'not_started');
+    if (status === 'completed') return null;
+    const label = status === 'not_started' ? 'not started' : status;
+    return `The physical inspection is ${label}. Complete it on the KYC tab, or force-verify with a reason.`;
+}
