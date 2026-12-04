@@ -14,7 +14,7 @@ export class CourierController {
     // Profile
     async getProfile(req: AuthRequest, res: Response) {
         try {
-            const profile = await courierService.getProfile(req.user.id);
+            const profile = await courierService.getProfileWithUser(req.user.id);
             return sendResponse(res, 200, true, 'Profile fetched', profile);
         } catch (error: any) {
             return sendResponse(res, 500, false, error.message);

@@ -2,6 +2,13 @@ import axios from 'axios';
 import dotenv from 'dotenv';
 import { haversineDistanceKm } from '../../common/utils/geo.util';
 import { MAX_ACTIVE_COURIER_ORDERS } from '../../common/constants/dispatch';
+import {
+    DEFAULT_PRICING,
+    computeDeliveryFee,
+    sanitizePricingConfig,
+    type PricingConfig,
+    type VehiclePricing,
+} from '../../common/utils/deliveryPricing';
 import { supabase } from '../../config/supabase';
 
 dotenv.config();
@@ -12,6 +19,7 @@ export const PER_KM_DELIVERY_FEE = 200;
 export const COURIER_EARNING_SHARE = 0.8;
 export const MAX_NEAREST_COURIER_PICKUP_KM = 30;
 
+const PRICING_TTL_MS = 60 * 1000;
 const DISTANCE_CACHE_TTL_MS = 5 * 60 * 1000;
 const DISTANCE_CACHE_MAX_ENTRIES = 1000;
 
@@ -163,23 +171,65 @@ export class LocationService {
      * - Base fee: 1000 Naira (covers up to 3km)
      * - Additional: 200 Naira per km after the base distance
      */
-    calculateDeliveryFee(distanceKm: number): number {
-        const safeDistance = Math.max(0, Number(distanceKm) || 0);
-
-        if (safeDistance <= BASE_DELIVERY_DISTANCE_KM) {
-            return BASE_DELIVERY_FEE;
-        }
-
-        const additionalDistance = safeDistance - BASE_DELIVERY_DISTANCE_KM;
-        const totalFee = BASE_DELIVERY_FEE + (additionalDistance * PER_KM_DELIVERY_FEE);
-
-        // Round to nearest hundred (e.g., 2300, 2500)
-        return Math.round(totalFee / 100) * 100;
+    calculateDeliveryFee(distanceKm: number, options?: { vehicleType?: string | null }): number {
+        void this.refreshPricing();
+        return computeDeliveryFee(distanceKm, this.pricing, this.vehiclePricingFor(options?.vehicleType));
     }
 
-    /** Calculates the courier's share (80%) of a delivery fee rounded to 2 decimals. */
+    /** Calculates the courier's share of a delivery fee (set by `courier_commission_percent`) rounded to 2 decimals. */
     calculateCourierEarning(deliveryFee: number): number {
-        return round2(Math.max(0, Number(deliveryFee) || 0) * COURIER_EARNING_SHARE);
+        void this.refreshPricing();
+        return round2(Math.max(0, Number(deliveryFee) || 0) * this.pricing.courierShare);
+    }
+
+    /** Live pricing in use right now: `delivery_config` merged with safe defaults. */
+    getPricing(): PricingConfig {
+        return this.pricing;
+    }
+
+    private pricing: PricingConfig = { ...DEFAULT_PRICING };
+    private vehiclePricing: VehiclePricing[] = [];
+    private pricingLoadedAt = 0;
+    private pricingLoading: Promise<void> | null = null;
+
+    private vehiclePricingFor(vehicleType?: string | null): VehiclePricing | null {
+        const key = String(vehicleType ?? '').trim().toLowerCase();
+        if (!key) return null;
+        return this.vehiclePricing.find((v) => v.name === key) ?? null;
+    }
+
+    /**
+     * Reloads `delivery_config` and `vehicle_categories` at most once a minute.
+     * The fee methods stay synchronous and use the last loaded values; a failed load keeps the previous ones.
+     */
+    async refreshPricing(force = false): Promise<void> {
+        if (!force && Date.now() - this.pricingLoadedAt < PRICING_TTL_MS) return;
+        if (this.pricingLoading) return this.pricingLoading;
+        this.pricingLoading = (async () => {
+            try {
+                const [cfg, vehicles] = await Promise.all([
+                    supabase.from('delivery_config').select('*').eq('id', 'default').maybeSingle(),
+                    supabase.from('vehicle_categories').select('name, base_fee, per_km_charge, status'),
+                ]);
+                if (!cfg.error) this.pricing = sanitizePricingConfig(cfg.data as Record<string, unknown> | null);
+                if (!vehicles.error) {
+                    this.vehiclePricing = (vehicles.data || [])
+                        .filter((v: any) => v.status !== false && Number(v.base_fee) > 0)
+                        .map((v: any) => ({
+                            name: String(v.name || '').trim().toLowerCase(),
+                            baseFee: Number(v.base_fee),
+                            perKmCharge: Math.max(0, Number(v.per_km_charge) || 0),
+                        }))
+                        .filter((v: VehiclePricing) => v.name);
+                }
+            } catch (err: any) {
+                console.warn('[PRICING] Could not reload delivery config:', err?.message || err);
+            } finally {
+                this.pricingLoadedAt = Date.now();
+                this.pricingLoading = null;
+            }
+        })();
+        return this.pricingLoading;
     }
 
     /**
@@ -190,8 +240,9 @@ export class LocationService {
         courierPoint: LatLng | null,
         merchantPoint: LatLng,
         customerPoint: LatLng,
-        options?: { useCache?: boolean },
+        options?: { useCache?: boolean; vehicleType?: string | null },
     ): Promise<TwoLegPricing> {
+        await this.refreshPricing();
         let pickupRaw = 0;
         let dropoffRaw: number;
         let includesPickupLeg = false;
@@ -207,7 +258,7 @@ export class LocationService {
         }
 
         const totalRaw = pickupRaw + dropoffRaw;
-        const fee = this.calculateDeliveryFee(totalRaw);
+        const fee = this.calculateDeliveryFee(totalRaw, { vehicleType: options?.vehicleType });
         const courierEarning = this.calculateCourierEarning(fee);
 
         return {

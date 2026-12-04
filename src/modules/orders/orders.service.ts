@@ -4,7 +4,7 @@ import { CartService } from '../cart/cart.service';
 import { WalletService } from '../payments/wallet.service';
 import { SocketService } from '../notifications/socket.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { BASE_DELIVERY_FEE, locationService, parseLatLng } from './location.service';
+import { locationService, parseLatLng } from './location.service';
 import { MerchantEarningsService } from '../merchant/earnings.service';
 import { UtilityService } from '../utility/utility.service';
 import { SurgeService } from '../utility/surge.service';
@@ -1193,15 +1193,17 @@ export class OrdersService {
         const customerPoint = parseLatLng(address.latitude, address.longitude);
 
         if (!merchantPoint || !customerPoint) {
+            await locationService.refreshPricing();
+            const baseFee = locationService.getPricing().baseFee;
             return {
-                fee: BASE_DELIVERY_FEE,
+                fee: baseFee,
                 currency: 'NGN',
-                base_fee: BASE_DELIVERY_FEE,
+                base_fee: baseFee,
                 surge: { flat: 0, percent: 0, score: 0, reasons: [] as string[] },
                 pickup_distance_km: 0,
                 dropoff_distance_km: 0,
                 total_distance_km: 0,
-                estimated_courier_earning: locationService.calculateCourierEarning(BASE_DELIVERY_FEE),
+                estimated_courier_earning: locationService.calculateCourierEarning(baseFee),
                 includes_courier_pickup_distance: false,
             };
         }
