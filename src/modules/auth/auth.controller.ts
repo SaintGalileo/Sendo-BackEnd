@@ -203,7 +203,12 @@ export class AuthController {
             return res.status(401).json({ success: false, message: 'Unauthorized' });
         }
         const { currentPassword, newPassword } = req.body || {};
-        const result = await authService.changeAdminPassword(userId, currentPassword, newPassword);
+        const result = await authService.changeAdminPassword(
+            userId,
+            currentPassword,
+            newPassword,
+            req.user?.sessionId ? String(req.user.sessionId) : undefined,
+        );
         return res.status(result.success ? 200 : 400).json(result);
     }
 

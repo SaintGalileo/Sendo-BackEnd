@@ -8,8 +8,16 @@ import dotenv from 'dotenv';
 import { COMMERCIAL_MERCHANT_TYPES, type MerchantType } from '../admin/moduleMerchantTypes';
 import { writeAuditLog } from '../admin/admin.audit';
 import type { ClientRequestMeta } from '../../common/utils/requestMeta';
+import {
+    createAdminSession,
+    getAdminAccess,
+    revokeAdminSession,
+    revokeAdminSessions,
+} from '../../common/security/adminAccess';
 
 dotenv.config();
+
+const ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // matches the token's 7 day expiry
 
 const TERMII_API_KEY = process.env.TERMII_API_KEY || '';
 const TERMII_URL = 'https://api.ng.termii.com/api/sms/send';
@@ -682,6 +690,20 @@ export class AuthService {
         const sessionId = randomUUID();
         const loginAt = new Date().toISOString();
 
+        // The session must exist on the server before a token is handed out; the token is useless without it.
+        const created = await createAdminSession({
+            id: sessionId,
+            userId: user.id,
+            expiresAt: new Date(Date.now() + ADMIN_SESSION_TTL_MS),
+            device: meta?.device ?? null,
+            userAgent: meta?.userAgent ?? null,
+            ip: meta?.ip ?? null,
+        });
+        if (!created.ok) {
+            console.error('[ADMIN SESSION] Could not record session:', created.message);
+            return { success: false, message: 'Could not start your session. Please try again.' };
+        }
+
         const token = jwt.sign(
             {
                 id: user.id,
@@ -882,6 +904,10 @@ export class AuthService {
             return { success: false, message: 'Unauthorized' };
         }
 
+        if (user.sessionId) {
+            await revokeAdminSession(String(user.sessionId), { reason: 'Signed out', revokedBy: user.id });
+        }
+
         const logoutAt = new Date();
         const loginAt =
             user.loginAt ||
@@ -929,6 +955,7 @@ export class AuthService {
         const roles = ['admin'];
         if (isSuperAdmin) roles.push('super_admin');
         const primaryRole = isSuperAdmin ? 'super_admin' : 'admin';
+        const access = await getAdminAccess(userId).catch(() => null);
 
         return {
             success: true,
@@ -942,6 +969,8 @@ export class AuthService {
                 role: primaryRole,
                 roles,
                 is_super_admin: isSuperAdmin,
+                admin_role: access?.role ?? null,
+                permissions: access ? Array.from(access.permissions) : [],
                 created_at: user.created_at,
             },
         };
@@ -985,7 +1014,8 @@ export class AuthService {
     async changeAdminPassword(
         userId: string,
         currentPassword: string,
-        newPassword: string
+        newPassword: string,
+        currentSessionId?: string,
     ): Promise<{ success: boolean; message: string }> {
         if (!currentPassword || !newPassword) {
             return { success: false, message: 'Current and new password are required' };
@@ -1022,6 +1052,13 @@ export class AuthService {
         if (updateError) {
             return { success: false, message: updateError.message || 'Failed to update password' };
         }
+
+        // Every other signed-in browser must sign in again with the new password. This one stays signed in.
+        await revokeAdminSessions(userId, {
+            exceptSessionId: currentSessionId,
+            reason: 'Password changed',
+            revokedBy: userId,
+        });
 
         return { success: true, message: 'Password updated' };
     }
@@ -1164,6 +1201,7 @@ export class AuthService {
         if (revokeError) {
             console.error('[ADMIN RESET] Could not revoke trusted devices:', revokeError.message);
         }
+        await revokeAdminSessions(user.id, { reason: 'Password reset' });
 
         return { success: true, message: 'Password has been reset. You can sign in now.' };
     }
