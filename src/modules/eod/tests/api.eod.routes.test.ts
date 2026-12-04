@@ -310,7 +310,7 @@ describe('GM export', () => {
     // Read raw bytes: fetch's text() strips the byte-order mark, so check it directly.
     const bytes = Buffer.from(await res.arrayBuffer());
     expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
-    expect(bytes.toString('utf8', 3)).toMatch(/^"Reporting date \(Lagos\)","Name"/);
+    expect(bytes.toString('utf8', 3)).toMatch(/^"Reporting date \(WAT\)","Name"/);
   });
 
   it('returns a PDF for GM', async () => {

@@ -58,7 +58,15 @@ app.use('/api/auth', (req, res, next) => {
     return next();
 });
 
-app.use(express.json({ limit: '12mb' }));
+// Keep the exact bytes of webhook bodies: Paystack signs the raw payload, and re-serialising parsed JSON can differ.
+app.use(
+    express.json({
+        limit: '12mb',
+        verify: (req: any, _res, buf) => {
+            if (String(req.originalUrl || req.url || '').includes('/webhook/')) req.rawBody = buf;
+        },
+    }),
+);
 app.use(express.urlencoded({ extended: true, limit: '12mb' }));
 
 // Public keep-alive / probe — no auth, no DB (used by GitHub Actions cron).
