@@ -188,6 +188,9 @@ export class AdminStoresService {
                     delivery_radius: input.delivery_radius ?? undefined,
                     preparation_time: input.preparation_time ?? undefined,
                     delivery_fee: input.delivery_fee ?? undefined,
+                    // Keep the verification flags in step with the requested status.
+                    verification_status: status === 'verified' ? 'verified' : 'unverified',
+                    verified: status === 'verified',
                     verified_at: status === 'verified' ? new Date().toISOString() : null,
                 },
             ])
@@ -372,6 +375,11 @@ export class AdminStoresService {
             updates.verification_status = 'rejected';
             updates.verified = false;
             updates.verification_rejection_reason = why;
+        } else if (normalized === 'unverified') {
+            // Revoking verification must clear both flags together (see merchants_verified_matches_status).
+            updates.status = 'unverified';
+            updates.verification_status = 'unverified';
+            updates.verified = false;
         } else if (normalized === 'suspended') {
             const why = requireAuditReason(reason);
             if (!why) {

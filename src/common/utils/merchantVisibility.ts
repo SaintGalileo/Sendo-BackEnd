@@ -6,7 +6,8 @@ export const HIDDEN_MERCHANT_STATUSES = ['suspended', 'banned', 'deleted', 'reje
 /** A merchant is public only after admin verification and while not in a hidden status. */
 export function isMerchantPubliclyVisible(merchant: any): boolean {
     if (!merchant) return false;
-    const verified = merchant.verified === true || merchant.verification_status === 'verified';
+    // verification_status is the single source of truth; merchants_verified_matches_status keeps `verified` in step.
+    const verified = merchant.verification_status === 'verified';
     const status = String(merchant.status || '').toLowerCase();
     return verified && !(HIDDEN_MERCHANT_STATUSES as readonly string[]).includes(status);
 }
@@ -15,7 +16,7 @@ export function isMerchantPubliclyVisible(merchant: any): boolean {
 export async function assertStorePublic(storeId: string): Promise<void> {
     const { data, error } = await supabase
         .from('merchants')
-        .select('id, status, verified, verification_status')
+        .select('id, status, verification_status')
         .eq('id', storeId)
         .maybeSingle();
 

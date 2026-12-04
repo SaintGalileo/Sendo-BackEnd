@@ -87,7 +87,7 @@ export class ServiceabilityService {
         const { data: merchants, error } = await supabase
             .from('merchants')
             .select('id, city, latitude, longitude')
-            .or('verification_status.eq.verified,verified.eq.true')
+            .eq('verification_status', 'verified')
             .not('status', 'in', '("suspended","banned","deleted","rejected")')
             .not('latitude', 'is', null)
             .not('longitude', 'is', null)
