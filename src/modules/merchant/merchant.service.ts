@@ -679,9 +679,25 @@ export class MerchantOnboardingService {
         };
 
         try {
-            await supabase.from('merchant_verifications').insert([verificationPayload]);
+            // A resubmission while the last one is still pending updates that case, so the officer, evidence and
+            // inspection stay attached and the merchant appears once in the KYC queue.
+            const { data: latest } = await supabase
+                .from('merchant_verifications')
+                .select('id, status')
+                .eq('merchant_id', merchantId)
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+            if (latest && latest.status === 'pending') {
+                await supabase
+                    .from('merchant_verifications')
+                    .update({ ...verificationPayload, updated_at: new Date().toISOString() })
+                    .eq('id', latest.id);
+            } else {
+                await supabase.from('merchant_verifications').insert([verificationPayload]);
+            }
         } catch (e: any) {
-            console.warn('[submitVerification] Insert to merchant_verifications warning:', e.message);
+            console.warn('[submitVerification] Write to merchant_verifications warning:', e.message);
         }
 
         // Route the new submission to the regional officer for this state (best effort).

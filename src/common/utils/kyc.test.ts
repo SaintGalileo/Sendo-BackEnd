@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { detectKycFileType, isKycDocumentKind, normalizeState, pickOfficer, validateInspection } from './kyc';
+import {
+    detectKycFileType,
+    inspectionBlocksVerification,
+    isKycDocumentKind,
+    normalizeState,
+    pickOfficer,
+    validateInspection,
+} from './kyc';
 
 describe('kyc routing', () => {
     const mapping = [
@@ -71,5 +78,18 @@ describe('inspection validation', () => {
         expect(validateInspection({ status: 'scheduled', date: '04/12/2026' }).ok).toBe(false);
         expect(validateInspection({ status: 'scheduled', latitude: 120 }).ok).toBe(false);
         expect(validateInspection({ status: 'scheduled', longitude: 'abc' }).ok).toBe(false);
+    });
+});
+describe('inspection gate on verification', () => {
+    it('never blocks merchants without a KYC record or physical store', () => {
+        expect(inspectionBlocksVerification(null)).toBeNull();
+        expect(inspectionBlocksVerification({ has_physical_store: false, inspection_status: 'not_started' })).toBeNull();
+        expect(inspectionBlocksVerification({ has_physical_store: null, inspection_status: 'not_started' })).toBeNull();
+    });
+    it('blocks a physical store until the inspection is completed', () => {
+        expect(inspectionBlocksVerification({ has_physical_store: true, inspection_status: 'not_started' })).toMatch(/not started/);
+        expect(inspectionBlocksVerification({ has_physical_store: true, inspection_status: 'scheduled' })).toMatch(/scheduled/);
+        expect(inspectionBlocksVerification({ has_physical_store: true, inspection_status: 'failed' })).toMatch(/failed/);
+        expect(inspectionBlocksVerification({ has_physical_store: true, inspection_status: 'completed' })).toBeNull();
     });
 });

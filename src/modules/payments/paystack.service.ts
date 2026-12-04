@@ -315,5 +315,93 @@ export class PaystackService {
             raw: data,
         };
     }
+
+    /** Create (or look up) the transfer recipient for a Nigerian bank account. */
+    async createTransferRecipient(input: { name: string; accountNumber: string; bankCode: string }): Promise<string> {
+        this.assertConfigured();
+        const response = await axios.post(
+            `${PAYSTACK_BASE_URL}/transferrecipient`,
+            {
+                type: 'nuban',
+                name: String(input.name || 'Sendo payee').slice(0, 100),
+                account_number: String(input.accountNumber).trim(),
+                bank_code: String(input.bankCode).trim(),
+                currency: 'NGN',
+            },
+            { headers: this.headers, timeout: 20000 },
+        );
+        const code = response.data?.data?.recipient_code;
+        if (!response.data?.status || !code) {
+            throw new Error(response.data?.message || 'Could not create the transfer recipient');
+        }
+        return String(code);
+    }
+
+    /** Send money from the Paystack balance. Amount in naira. The reference makes the call idempotent. */
+    async initiateTransfer(input: {
+        amountNaira: number;
+        recipientCode: string;
+        reference: string;
+        reason?: string;
+    }): Promise<{ status: string; transferCode: string | null; reference: string }> {
+        this.assertConfigured();
+        const amountKobo = Math.round(Number(input.amountNaira) * 100);
+        if (!amountKobo || amountKobo < 100) throw new Error('Invalid payout amount');
+
+        const response = await axios.post(
+            `${PAYSTACK_BASE_URL}/transfer`,
+            {
+                source: 'balance',
+                amount: amountKobo,
+                recipient: input.recipientCode,
+                reference: input.reference,
+                reason: input.reason ? String(input.reason).slice(0, 100) : undefined,
+            },
+            { headers: this.headers, timeout: 30000 },
+        );
+        const data = response.data?.data;
+        if (!response.data?.status || !data) {
+            throw new Error(response.data?.message || 'Paystack did not accept the transfer');
+        }
+        return {
+            status: String(data.status || '').toLowerCase(),
+            transferCode: data.transfer_code ? String(data.transfer_code) : null,
+            reference: String(data.reference || input.reference),
+        };
+    }
+
+    /** Look up a transfer by reference. Returns null when Paystack has no such transfer. */
+    async verifyTransfer(reference: string): Promise<{ status: string; transferCode: string | null; reason: string | null } | null> {
+        this.assertConfigured();
+        try {
+            const response = await axios.get(`${PAYSTACK_BASE_URL}/transfer/verify/${encodeURIComponent(reference)}`, {
+                headers: this.headers,
+                timeout: 20000,
+            });
+            const data = response.data?.data;
+            if (!response.data?.status || !data) return null;
+            return {
+                status: String(data.status || '').toLowerCase(),
+                transferCode: data.transfer_code ? String(data.transfer_code) : null,
+                reason: data.reason ? String(data.reason) : null,
+            };
+        } catch (err: any) {
+            if (err?.response?.status === 404) return null;
+            throw err;
+        }
+    }
+
+    /** Check a webhook signature against the exact bytes Paystack sent. */
+    verifyRawSignature(rawBody: Buffer | string | undefined, signature: string | undefined): boolean {
+        if (!this.secretKey || !signature || !rawBody) return false;
+        try {
+            const expected = crypto.createHmac('sha512', this.secretKey).update(rawBody).digest('hex');
+            const a = Buffer.from(expected, 'utf8');
+            const b = Buffer.from(String(signature), 'utf8');
+            return a.length === b.length && crypto.timingSafeEqual(a, b);
+        } catch {
+            return false;
+        }
+    }
 }
 

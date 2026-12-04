@@ -32,17 +32,6 @@ type StoredDocument = {
 };
 
 export class KycService {
-    private async isSuperAdmin(userId: string): Promise<boolean> {
-        const { data } = await supabase.from('users').select('is_super_admin').eq('id', userId).maybeSingle();
-        return Boolean(data?.is_super_admin);
-    }
-
-    /** The assigned officer, or a super admin, may record evidence for a case. */
-    private async canWorkCase(verification: { assigned_officer_id?: string | null }, actorId: string): Promise<boolean> {
-        if (!verification.assigned_officer_id || verification.assigned_officer_id === actorId) return true;
-        return this.isSuperAdmin(actorId);
-    }
-
     private async latestVerification(merchantId: string) {
         const { data } = await supabase
             .from('merchant_verifications')
@@ -67,7 +56,7 @@ export class KycService {
         const { data, error } = await supabase
             .from('users')
             .select('id, first_name, last_name, email, admin_role, is_super_admin')
-            .or('admin_role.eq.verification_officer,is_super_admin.eq.true');
+            .or('is_admin.eq.true,is_super_admin.eq.true');
         if (error) return { success: false, message: error.message, data: null };
         return {
             success: true,
@@ -75,7 +64,7 @@ export class KycService {
                 id: u.id,
                 name: fullName(u),
                 email: u.email,
-                role: u.is_super_admin ? 'Super Admin' : 'Verification Officer',
+                role: u.is_super_admin ? 'Super Admin' : u.admin_role === 'verification_officer' ? 'Verification Officer' : 'Admin',
             })),
         };
     }
@@ -103,9 +92,9 @@ export class KycService {
 
         const ids = [...new Set(officerIds.map(String).filter(Boolean))];
         if (ids.length) {
-            const { data: found } = await supabase.from('users').select('id').in('id', ids).or('admin_role.eq.verification_officer,is_super_admin.eq.true');
+            const { data: found } = await supabase.from('users').select('id').in('id', ids).or('is_admin.eq.true,is_super_admin.eq.true');
             if ((found || []).length !== ids.length) {
-                return { success: false, message: 'Every officer must be a verification officer or super admin', statusCode: 400 };
+                return { success: false, message: 'Every officer must be an admin', statusCode: 400 };
             }
         }
 
@@ -193,9 +182,9 @@ export class KycService {
             .from('users')
             .select('id, first_name, last_name, email')
             .eq('id', officerId)
-            .or('admin_role.eq.verification_officer,is_super_admin.eq.true')
+            .or('is_admin.eq.true,is_super_admin.eq.true')
             .maybeSingle();
-        if (!officer) return { success: false, message: 'That user cannot be assigned KYC cases', statusCode: 400 };
+        if (!officer) return { success: false, message: 'Only admins can be assigned KYC cases', statusCode: 400 };
 
         const { error } = await supabase
             .from('merchant_verifications')
@@ -283,24 +272,31 @@ export class KycService {
         const page = Math.max(opts.page || 1, 1);
         const limit = Math.min(Math.max(opts.limit || 20, 1), 100);
         let query = supabase
-            .from('merchant_verifications')
-            .select('id, merchant_id, status, created_at, store_state, assigned_officer_id, inspection_status, has_physical_store, merchants(name, state)', { count: 'exact' })
+            .from('latest_merchant_verifications')
+            .select('id, merchant_id, status, created_at, store_state, assigned_officer_id, inspection_status, has_physical_store', { count: 'exact' })
             .order('created_at', { ascending: false })
             .range((page - 1) * limit, page * limit - 1);
-        if (opts.status && opts.status !== 'all') query = query.eq('status', opts.status);
+        // Approved cases are stored as 'verified'.
+        const wanted = opts.status === 'approved' ? 'verified' : opts.status;
+        if (wanted && wanted !== 'all') query = query.eq('status', wanted);
         if (opts.officerId) query = query.eq('assigned_officer_id', opts.officerId);
         if (opts.unassigned) query = query.is('assigned_officer_id', null);
         const { data, count, error } = await query;
         if (error) return { success: false, message: error.message, data: null };
 
         const names = await this.userNames((data || []).map((r: any) => r.assigned_officer_id));
+        const merchantIds = [...new Set((data || []).map((r: any) => r.merchant_id).filter(Boolean))];
+        const { data: merchantRows } = merchantIds.length
+            ? await supabase.from('merchants').select('id, name, state').in('id', merchantIds)
+            : { data: [] as any[] };
+        const merchantBy = new Map<string, any>((merchantRows || []).map((m: any) => [m.id, m]));
         return {
             success: true,
             data: (data || []).map((r: any) => ({
                 id: r.id,
                 merchant_id: r.merchant_id,
-                merchant_name: r.merchants?.name ?? null,
-                state: r.store_state || r.merchants?.state || null,
+                merchant_name: merchantBy.get(r.merchant_id)?.name ?? null,
+                state: r.store_state || merchantBy.get(r.merchant_id)?.state || null,
                 status: r.status,
                 submitted_at: r.created_at,
                 assigned_officer_id: r.assigned_officer_id,
@@ -334,9 +330,6 @@ export class KycService {
 
         const verification = await this.latestVerification(merchantId);
         if (!verification) return { success: false, message: 'This merchant has no KYC submission', statusCode: 404 };
-        if (!(await this.canWorkCase(verification, audit.actor.id))) {
-            return { success: false, message: 'This case is assigned to another officer', statusCode: 403 };
-        }
 
         const path = `${merchantId}/${randomUUID()}.${type.ext}`;
         const { error: upErr } = await supabase.storage.from(BUCKET).upload(path, buffer, { contentType: type.mime, upsert: false });
@@ -384,12 +377,6 @@ export class KycService {
 
         const verification = await this.latestVerification(merchantId);
         if (!verification) return { success: false, message: 'This merchant has no KYC submission', statusCode: 404 };
-        if (!(await this.canWorkCase(verification, audit.actor.id))) {
-            return { success: false, message: 'This case is assigned to another officer', statusCode: 403 };
-        }
-        if (verification.inspection_status === 'completed' && !(await this.isSuperAdmin(audit.actor.id))) {
-            return { success: false, message: 'A completed inspection can only be changed by a super admin', statusCode: 403 };
-        }
 
         const finished = v.status !== 'scheduled';
         const patch = {
