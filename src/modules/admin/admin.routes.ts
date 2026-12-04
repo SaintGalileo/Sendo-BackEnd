@@ -190,6 +190,8 @@ router.get('/transactions/account', transactionsCtrl.getAccountTransactions);
 router.post('/transactions/account', transactionsCtrl.createAccountTransaction);
 router.get('/transactions/store/withdrawals', transactionsCtrl.getStoreWithdrawals);
 router.put('/transactions/store/withdrawals/:id/status', transactionsCtrl.updateStoreWithdrawalStatus);
+router.get('/transactions/city-admins', transactionsCtrl.listCityAdmins);
+router.put('/transactions/city-admins', transactionsCtrl.setCityAdmins);
 router.post('/transactions/store/withdrawals/:id/payout', transactionsCtrl.runPayout('store'));
 router.post('/transactions/store/withdrawals/:id/payout/check', transactionsCtrl.checkPayout('store'));
 router.post('/transactions/courier/withdrawals/:id/payout', transactionsCtrl.runPayout('courier'));
