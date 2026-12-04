@@ -210,7 +210,7 @@ export class StoresService {
         let query = supabase
             .from('merchants')
             .select('*', { count: 'exact' })
-            .or('verification_status.eq.verified,verified.eq.true')
+            .eq('verification_status', 'verified')
             .not('status', 'in', '("suspended","banned","deleted","rejected")');
 
         if (filters.type) {
@@ -340,7 +340,7 @@ export class StoresService {
             let query = supabase
                 .from('merchants')
                 .select('*')
-                .or('verification_status.eq.verified,verified.eq.true')
+                .eq('verification_status', 'verified')
                 .not('status', 'in', '("suspended","banned","deleted","rejected")');
 
             if (type) {
@@ -436,7 +436,7 @@ export class StoresService {
 
         if (error) throw new Error(error.message);
 
-        const isVerified = data?.verification_status === 'verified' || data?.verified === true;
+        const isVerified = data?.verification_status === 'verified';
         if (!data || !isVerified) {
             throw new Error('Store is not verified or currently unavailable.');
         }

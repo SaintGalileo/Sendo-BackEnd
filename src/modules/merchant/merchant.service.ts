@@ -124,14 +124,8 @@ export class MerchantOnboardingService {
         const normalizeMerchant = (m: any) => {
             if (!m) return m;
             const st = String(m.status || '').toLowerCase();
-            const vst = String(m.verification_status || '').toLowerCase();
-            const isVerified =
-                m.verified === true ||
-                m.is_verified === true ||
-                vst === 'verified' ||
-                st === 'verified' ||
-                st === 'active' ||
-                st === 'approved';
+            // verification_status is the single source of truth for verification.
+            const isVerified = String(m.verification_status || '').toLowerCase() === 'verified';
             return {
                 ...m,
                 verified: isVerified,
@@ -223,11 +217,11 @@ export class MerchantOnboardingService {
         if (isGoingOnline) {
             const { data: merchant } = await supabase
                 .from('merchants')
-                .select('verification_status, status')
+                .select('verification_status')
                 .eq('id', merchantId)
                 .single();
 
-            if (merchant && merchant.verification_status !== 'verified' && merchant.status !== 'verified') {
+            if (merchant && merchant.verification_status !== 'verified') {
                 throw new Error('Your store must be verified by admin before going online.');
             }
         }
@@ -707,6 +701,7 @@ export class MerchantOnboardingService {
             console.warn('[submitVerification] Insert to merchant_verifications warning:', e.message);
         }
 
+        // Never downgrade a store that is already verified: a resubmission is recorded for review only.
         const { data: updatedMerchant, error: mError } = await supabase
             .from('merchants')
             .update({
@@ -715,6 +710,7 @@ export class MerchantOnboardingService {
                 verification_requested_at: new Date().toISOString(),
             })
             .eq('id', merchantId)
+            .or('verification_status.is.null,verification_status.neq.verified')
             .select()
             .single();
 
@@ -740,7 +736,7 @@ export class MerchantOnboardingService {
             .limit(1)
             .single();
 
-        const isVerified = store?.verified === true || store?.verification_status === 'verified' || store?.status === 'verified';
+        const isVerified = store?.verification_status === 'verified';
         return {
             verified: isVerified,
             status: store?.verification_status || (isVerified ? 'verified' : (store?.status === 'pending_verification' ? 'pending' : 'unverified')),

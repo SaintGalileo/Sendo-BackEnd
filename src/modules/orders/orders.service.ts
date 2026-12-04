@@ -126,13 +126,13 @@ export class OrdersService {
         if (merchantId) {
             const { data: merchant, error: merchantErr } = await supabase
                 .from('merchants')
-                .select('id, status, name, address, latitude, longitude, is_online, is_pickup_only, fulfillment_modes')
+                .select('id, status, verification_status, name, address, latitude, longitude, is_online, is_pickup_only, fulfillment_modes')
                 .eq('id', merchantId)
                 .single();
             if (merchantErr || !merchant) throw new Error('Merchant not found');
             merchantStore = merchant;
-            const st = String(merchant.status || '').toLowerCase();
-            if (st !== 'verified' && st !== 'active' && st !== 'approved') {
+            // Verification lives in verification_status; `status` also carries online state (open, busy...).
+            if (merchant.verification_status !== 'verified') {
                 throw new Error(
                     'This merchant is not verified yet and cannot receive orders. Please choose another store.',
                 );

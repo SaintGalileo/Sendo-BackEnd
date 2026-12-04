@@ -35,7 +35,7 @@ export class ProductsService {
                 '*, merchant:merchants!inner(*), category:categories(*), extra_groups:product_extra_groups(*, options:product_extra_options(*))',
                 { count: 'exact' },
             )
-            .or('verification_status.eq.verified,verified.eq.true', { foreignTable: 'merchant' })
+            .eq('merchant.verification_status', 'verified')
             .not('merchant.status', 'in', `(${HIDDEN_MERCHANT_STATUSES.map((s) => `"${s}"`).join(',')})`);
 
         if (filters.storeId) {
