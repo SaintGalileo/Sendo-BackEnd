@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { lagosDateKey } from '../../common/utils/lagosTime';
 
 export class AdminParcelService {
     async getDashboard() {
@@ -49,7 +50,7 @@ export class AdminParcelService {
 
             const dayMap: Record<string, number> = {};
             for (const row of salesResult.data || []) {
-                const day = row.created_at?.slice(0, 10);
+                const day = lagosDateKey(row.created_at);
                 if (!day) continue;
                 dayMap[day] = (dayMap[day] || 0) + (Number(row.total_amount) || 0);
             }

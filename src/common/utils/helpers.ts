@@ -1,3 +1,5 @@
+import { zonedClock } from './lagosTime';
+
 /**
  * Checks if a merchant is currently available for orders.
  * A merchant is available if:
@@ -18,11 +20,11 @@ export const isMerchantAvailable = (merchant: any): boolean => {
         return false;
     }
 
-    const now = new Date();
+    // Opening hours are local to the merchant, not to the server (Render runs in UTC).
+    // A merchant can carry its own timezone; otherwise Africa/Lagos applies.
+    const { dayName: currentDayName, time: currentTimeString } = zonedClock(new Date(), merchant.timezone);
 
     // 2. Active Days Check
-    const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    const currentDayName = dayNames[now.getDay()];
 
     if (merchant.active_days && Array.isArray(merchant.active_days) && merchant.active_days.length > 0) {
         // Ensure case-insensitive comparison
@@ -42,7 +44,6 @@ export const isMerchantAvailable = (merchant: any): boolean => {
         return timeStr.padStart(8, '0');
     };
 
-    const currentTimeString = now.toTimeString().split(' ')[0]; // "HH:mm:ss"
     const openingTime = normalizeTime(merchant.opening_time);
     const closingTime = normalizeTime(merchant.closing_time);
 

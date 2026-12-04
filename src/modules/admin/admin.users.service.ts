@@ -2,6 +2,7 @@ import { supabase } from '../../config/supabase';
 import bcrypt from 'bcrypt';
 import { AuthService } from '../auth/auth.service';
 import { revokeAdminSessions } from '../../common/security/adminAccess';
+import { lagosPeriodStartIso } from '../../common/utils/lagosTime';
 import { normalizeScope, type ScopeFilters } from './admin.scope';
 import {
     type AuditActor,
@@ -55,13 +56,11 @@ function fillMonthlyGrowth(createdAts: (string | null | undefined)[]) {
 }
 
 function startOfMonthIso() {
-    const now = new Date();
-    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+    return lagosPeriodStartIso('month');
 }
 
 function startOfYearIso() {
-    const now = new Date();
-    return new Date(Date.UTC(now.getUTCFullYear(), 0, 1)).toISOString();
+    return lagosPeriodStartIso('year');
 }
 
 const UUID_RE =
