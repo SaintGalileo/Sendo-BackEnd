@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { AdminTransactionsService } from './admin.transactions.service';
 import { AuthRequest } from '../../common/middleware/auth.middleware';
 import { actorFromRequest } from './admin.audit';
+import { payoutService } from './payout.service';
 
 const service = new AdminTransactionsService();
 
@@ -77,6 +78,22 @@ export class AdminTransactionsController {
             actorFromRequest((req as AuthRequest).user),
         );
         return res.status(withdrawalHttpStatus(result)).json(result);
+    }
+
+    /** Start or retry the Paystack transfer for an approved withdrawal. */
+    runPayout(kind: 'store' | 'courier') {
+        return async (req: Request, res: Response) => {
+            const result = await payoutService.run(kind, req.params.id as string, actorFromRequest((req as AuthRequest).user));
+            return res.status(withdrawalHttpStatus(result)).json(result);
+        };
+    }
+
+    /** Ask Paystack for the latest state of the transfer. */
+    checkPayout(kind: 'store' | 'courier') {
+        return async (req: Request, res: Response) => {
+            const result = await payoutService.syncFromProvider(kind, req.params.id as string, actorFromRequest((req as AuthRequest).user));
+            return res.status(withdrawalHttpStatus(result)).json(result);
+        };
     }
 
     async getCourierWithdrawals(req: Request, res: Response) {

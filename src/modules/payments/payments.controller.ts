@@ -267,22 +267,25 @@ export class PaymentsController {
 
     async handlePaystackWebhook(req: Request, res: Response) {
         try {
-            const secret = process.env.PAYSTACK_SECRET_KEY || '';
+            // Only Paystack may call this. The signature covers the exact bytes it sent; unsigned or wrongly
+            // signed requests are refused so nobody can fake a payment or a payout result.
             const signature = req.headers['x-paystack-signature'];
-
-            if (secret && signature) {
-                const crypto = require('crypto');
-                const hash = crypto.createHmac('sha512', secret).update(JSON.stringify(req.body)).digest('hex');
-                if (hash !== signature) {
-                    console.warn('[PAYSTACK_WEBHOOK] Signature mismatch.');
-                    return res.status(400).json({ message: 'Invalid signature' });
-                }
+            const rawBody = (req as any).rawBody as Buffer | undefined;
+            if (!paystackService.verifyRawSignature(rawBody, Array.isArray(signature) ? signature[0] : signature)) {
+                console.warn('[PAYSTACK_WEBHOOK] Rejected: missing or invalid signature.');
+                return res.status(401).json({ message: 'Invalid signature' });
             }
 
             const event = req.body?.event;
             const data = req.body?.data;
 
             console.log(`[PAYSTACK_WEBHOOK] Received event: ${event}`);
+
+            if (event === 'transfer.success' || event === 'transfer.failed' || event === 'transfer.reversed') {
+                const { payoutService } = await import('../admin/payout.service');
+                await payoutService.handleWebhook(event, data);
+                return res.status(200).json({ status: 'SUCCESS' });
+            }
 
             if (event === 'charge.success' && data && data.status === 'success') {
                 const amountKobo = Number(data.amount) || 0;

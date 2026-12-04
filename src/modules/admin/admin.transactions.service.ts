@@ -7,6 +7,8 @@ import { decideApproval, isComplete } from '../../common/utils/twoPersonApproval
 import { type AuditActor, writeAuditLog } from './admin.audit';
 import { bankChangeService } from './bankChange.service';
 import { recordLedgerEntry } from './ledger.service';
+import { payoutService } from './payout.service';
+import { payoutsEnabled } from '../../common/utils/payout';
 
 interface PaginationFilters {
     page?: number;
@@ -428,6 +430,11 @@ export class AdminTransactionsService {
 
         // Marking an already two-person-approved request as paid (the bank transfer was completed).
         if (String(existing.status || '').toLowerCase() === 'approved' && finalStatus === 'paid') {
+            if (payoutsEnabled() && ['processing', 'unknown'].includes(String(existing.payout_status || ''))) {
+                return fail('A Paystack transfer is in progress for this request. Use "Check status" instead of marking it paid by hand.', {
+                    statusCode: 409,
+                });
+            }
             const { data, error } = await supabase
                 .from(table)
                 .update({ status: 'paid', paid_at: new Date().toISOString(), updated_at: new Date().toISOString() })
@@ -539,6 +546,19 @@ export class AdminTransactionsService {
         });
         await audit('Second approval', { status: 'approved', second_approved_by: actor.id }, 'Second approval, payout released');
 
+        // With automatic payouts on, send the money now. The payee is told once Paystack confirms it.
+        if (payoutsEnabled()) {
+            const payout = await payoutService.run(kind, id, actor);
+            return {
+                success: true,
+                message: payout.success
+                    ? `${label} approved by two approvers. ${payout.message}`
+                    : `${label} approved by two approvers, but the payout needs attention: ${payout.message}`,
+                payout: { status: payout.payoutStatus ?? null, message: payout.message },
+                data: payout.data || claim.data,
+            };
+        }
+
         const notify = kind === 'store' ? this.notifyWithdrawalApproved(claim.data) : this.notifyCourierWithdrawalApproved(claim.data);
         await notify.catch((err) => {
             console.warn('[decideWithdrawal] Notification warning:', err?.message || err);
@@ -551,7 +571,7 @@ export class AdminTransactionsService {
         };
     }
 
-    private async notifyWithdrawalApproved(withdrawal: any): Promise<void> {
+    async notifyWithdrawalApproved(withdrawal: any): Promise<void> {
         const amountNum = Number(withdrawal.amount || 0);
         const formattedAmount = `₦${amountNum.toLocaleString('en-NG', {
             minimumFractionDigits: 2,
@@ -691,7 +711,7 @@ export class AdminTransactionsService {
         return this.decideWithdrawal('courier', id, status, reason, actor);
     }
 
-    private async notifyCourierWithdrawalApproved(withdrawal: any): Promise<void> {
+    async notifyCourierWithdrawalApproved(withdrawal: any): Promise<void> {
         const amountNum = Number(withdrawal.amount || 0);
         const formattedAmount = `₦${amountNum.toLocaleString('en-NG', {
             minimumFractionDigits: 2,
