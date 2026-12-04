@@ -14,7 +14,7 @@ dotenv.config();
 const TERMII_API_KEY = process.env.TERMII_API_KEY || '';
 const TERMII_URL = 'https://api.ng.termii.com/api/sms/send';
 const TERMII_SENDER_ID = process.env.TERMII_SENDER_ID || 'Sendo';
-const JWT_SECRET = process.env.JWT_SECRET || 'your_super_secret_jwt_key';
+import { JWT_SECRET } from '../../config/jwt';
 
 const emailService = new EmailService();
 
@@ -53,9 +53,14 @@ export class AuthService {
                 console.log(`[AUTH] OTP sent via Termii to ${phone}:`, response.data);
                 return { success: true, message: 'OTP sent successfully via SMS' };
             } else {
-                console.warn('[AUTH] Missing TERMII_API_KEY. OTP not sent but logged below.');
-                console.log(`[AUTH] DEBUG OTP: ${otpCode} for ${phone}`);
-                return { success: true, message: `OTP generated (Debug): ${otpCode}` };
+                if (process.env.NODE_ENV === 'production') {
+                    console.error('[AUTH] TERMII_API_KEY is missing in production. OTP was not sent.');
+                    return { success: false, message: 'SMS provider is not configured' };
+                }
+                // Local development only: the code is written to the server log, never to the API response.
+                console.warn('[AUTH] Missing TERMII_API_KEY (dev). OTP not sent.');
+                console.log(`[AUTH] DEV OTP for ${phone}: ${otpCode}`);
+                return { success: true, message: 'OTP generated (development mode, see server log)' };
             }
         } catch (err: any) {
             console.error('Termii API Error:', err.response?.data || err.message);
@@ -64,28 +69,22 @@ export class AuthService {
     }
 
     async verifyOTP(phone: string, otpCode: string, role?: string, addStore?: boolean): Promise<{ success: boolean; message: string; data?: any; token?: string; isNewUser?: boolean; registrationToken?: string }> {
-        const isDefaultOTP = otpCode === '123456';
-        let otpData: any = null;
+        // Only a real, unexpired OTP from the otps table is accepted.
+        const { data: otpRow, error: otpError } = await supabase
+            .from('otps')
+            .select('*')
+            .eq('phone', phone)
+            .eq('otp_code', otpCode)
+            .eq('is_verified', false)
+            .gt('expires_at', new Date().toISOString())
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single();
 
-        if (isDefaultOTP) {
-            otpData = { id: 'default', phone };
-        } else {
-            const { data, error: otpError } = await supabase
-                .from('otps')
-                .select('*')
-                .eq('phone', phone)
-                .eq('otp_code', otpCode)
-                .eq('is_verified', false)
-                .gt('expires_at', new Date().toISOString())
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .single();
-
-            if (otpError || !data) {
-                return { success: false, message: 'Invalid or expired OTP' };
-            }
-            otpData = data;
+        if (otpError || !otpRow) {
+            return { success: false, message: 'Invalid or expired OTP' };
         }
+        const otpData: any = otpRow;
 
         // Check if user exists
         let { data: userData, error: userError } = await supabase
@@ -94,10 +93,8 @@ export class AuthService {
             .eq('phone', phone)
             .single();
 
-        // Mark OTP as verified (only for real OTPs)
-        if (otpData.id !== 'default') {
-            await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
-        }
+        // Mark OTP as used so it cannot be replayed
+        await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
 
         const registrationToken = jwt.sign(
             { phone, isRegistration: true },
@@ -566,28 +563,22 @@ export class AuthService {
     }
 
     async verifyEmailOTP(email: string, otpCode: string, userId?: string): Promise<{ success: boolean; message: string }> {
-        const isDefaultOTP = otpCode === '123456';
-        let otpData: any = null;
+        // Only a real, unexpired OTP from the otps table is accepted.
+        const { data: otpRow, error: otpError } = await supabase
+            .from('otps')
+            .select('*')
+            .eq('email', email)
+            .eq('otp_code', otpCode)
+            .eq('is_verified', false)
+            .gt('expires_at', new Date().toISOString())
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single();
 
-        if (isDefaultOTP) {
-            otpData = { id: 'default', email };
-        } else {
-            const { data, error: otpError } = await supabase
-                .from('otps')
-                .select('*')
-                .eq('email', email)
-                .eq('otp_code', otpCode)
-                .eq('is_verified', false)
-                .gt('expires_at', new Date().toISOString())
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .single();
-
-            if (otpError || !data) {
-                return { success: false, message: 'Invalid or expired OTP' };
-            }
-            otpData = data;
+        if (otpError || !otpRow) {
+            return { success: false, message: 'Invalid or expired OTP' };
         }
+        const otpData: any = otpRow;
 
         // Mark OTP as verified
         if (otpData.id !== 'default') {

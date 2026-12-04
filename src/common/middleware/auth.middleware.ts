@@ -1,13 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import dotenv from 'dotenv';
-
-dotenv.config();
-
-const JWT_SECRET = process.env.JWT_SECRET || 'your_super_secret_jwt_key';
-if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
-    console.warn('[SECURITY] JWT_SECRET is not set in production environment!');
-}
+import { JWT_SECRET } from '../../config/jwt';
 
 export interface AuthRequest extends Request {
     user?: any;
