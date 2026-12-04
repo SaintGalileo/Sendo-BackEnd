@@ -160,6 +160,27 @@ export class AdminOrdersService {
         };
     }
 
+    /** Stage timestamps and push attempts for one order. Missing tables just give empty lists. */
+    private async attachOrderTrail<T extends { id: string }>(order: T) {
+        const [events, logs] = await Promise.all([
+            supabase
+                .from('order_status_events')
+                .select('id, from_status, to_status, created_at')
+                .eq('order_id', order.id)
+                .order('created_at', { ascending: true }),
+            supabase
+                .from('order_notification_logs')
+                .select('id, recipient_type, recipient_id, title, body, status, created_at')
+                .eq('order_id', order.id)
+                .order('created_at', { ascending: true }),
+        ]);
+        return {
+            ...order,
+            status_events: events.error ? [] : events.data || [],
+            notification_logs: logs.error ? [] : logs.data || [],
+        };
+    }
+
     async getOrder(id: string) {
         const uuidRe =
             /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -170,7 +191,7 @@ export class AdminOrdersService {
                 merchant:merchants!orders_merchant_id_fkey(id, name, type, phone, address, logo_url, latitude, longitude),
                 consumer:users!orders_consumer_id_fkey(id, first_name, last_name, phone, email),
                 courier:couriers!orders_courier_id_fkey(id, name, vehicle_type, plate_number, location:courier_locations(lat, lng, updated_at)),
-                order_items(*)
+                order_items(*, product:products(name))
             `;
         const selectLite = `
                     *,
@@ -198,10 +219,10 @@ export class AdminOrdersService {
                 console.error('Error fetching order:', fallback.error);
                 return { success: false, message: fallback.error.message, data: null };
             }
-            return { success: true, data: fallback.data };
+            return { success: true, data: await this.attachOrderTrail(fallback.data as any) };
         }
 
-        return { success: true, data };
+        return { success: true, data: await this.attachOrderTrail(data as any) };
     }
 
     async cancelOrder(id: string) {

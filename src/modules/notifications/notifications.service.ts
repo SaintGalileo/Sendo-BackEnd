@@ -57,7 +57,55 @@ export class NotificationsService {
         return data;
     }
 
+    /**
+     * Records one push attempt against an order so admins can see who was told what.
+     * Only runs when the payload carries an orderId, and never throws.
+     */
+    private async logOrderPush(
+        recipientType: 'user' | 'courier' | 'merchant',
+        recipientId: string,
+        title: string,
+        body: string,
+        data: any,
+        delivered: boolean,
+    ) {
+        const orderId = data?.orderId ?? data?.order_id;
+        if (!orderId) return;
+        try {
+            await supabase.from('order_notification_logs').insert([
+                {
+                    order_id: String(orderId),
+                    recipient_type: recipientType,
+                    recipient_id: String(recipientId),
+                    title,
+                    body,
+                    status: delivered ? 'sent' : 'failed',
+                },
+            ]);
+        } catch (err: any) {
+            console.warn('[Push] Could not write the order notification log:', err?.message || err);
+        }
+    }
+
     async sendPushNotification(userId: string, title: string, body: string, data?: any) {
+        const response = await this.deliverPushToUser(userId, title, body, data);
+        await this.logOrderPush('user', userId, title, body, data, response !== null);
+        return response;
+    }
+
+    async sendPushNotificationToCourier(courierId: string, title: string, body: string, data?: any) {
+        const response = await this.deliverPushToCourier(courierId, title, body, data);
+        await this.logOrderPush('courier', courierId, title, body, data, response !== null);
+        return response;
+    }
+
+    async sendPushNotificationToMerchant(merchantId: string, title: string, body: string, data?: any) {
+        const response = await this.deliverPushToMerchant(merchantId, title, body, data);
+        await this.logOrderPush('merchant', merchantId, title, body, data, response !== null);
+        return response;
+    }
+
+    private async deliverPushToUser(userId: string, title: string, body: string, data?: any) {
         try {
             // 1. Get user's FCM token
             const { data: user, error } = await supabase
@@ -131,7 +179,7 @@ export class NotificationsService {
         return data;
     }
 
-    async sendPushNotificationToCourier(courierId: string, title: string, body: string, data?: any) {
+    private async deliverPushToCourier(courierId: string, title: string, body: string, data?: any) {
         try {
             // 1. Fetch push_id and user_id from couriers table
             const { data: courier, error: cErr } = await supabase
@@ -193,7 +241,7 @@ export class NotificationsService {
         }
     }
 
-    async sendPushNotificationToMerchant(merchantId: string, title: string, body: string, data?: any) {
+    private async deliverPushToMerchant(merchantId: string, title: string, body: string, data?: any) {
         try {
             // 1. Fetch push_id and user_id from merchants table
             const { data: store, error: sErr } = await supabase

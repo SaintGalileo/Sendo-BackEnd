@@ -24,7 +24,8 @@ type CachedOrderPricing = {
     totalDistanceKm: number;
 };
 
-export const MAX_ACTIVE_COURIER_ORDERS = 3;
+import { MAX_ACTIVE_COURIER_ORDERS } from '../../common/constants/dispatch';
+export { MAX_ACTIVE_COURIER_ORDERS };
 
 const acceptedOrderPayoutCache = new Map<string, CachedOrderPricing>();
 
