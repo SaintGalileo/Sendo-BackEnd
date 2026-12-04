@@ -264,6 +264,62 @@ export class AdminStoresService {
         };
     }
 
+    /** Read-only finance view for one store: earnings balance, wallet activity, withdrawals, and discount. */
+    async getStoreFinance(id: string) {
+        const { data: store, error: storeErr } = await supabase
+            .from('merchants')
+            .select('id, user_id, discount')
+            .eq('id', id)
+            .maybeSingle();
+        if (storeErr) return { success: false, message: storeErr.message, data: null };
+        if (!store) return { success: false, message: 'Store not found', data: null };
+
+        const [earningsRes, withdrawalsRes, walletRes] = await Promise.all([
+            supabase
+                .from('merchant_earnings')
+                .select('total_earnings, current_balance, updated_at')
+                .eq('merchant_id', id)
+                .maybeSingle(),
+            supabase
+                .from('withdrawal_requests')
+                .select('id, amount, status, bank_name, account_number, account_name, rejection_reason, created_at, updated_at')
+                .eq('merchant_id', id)
+                .order('created_at', { ascending: false })
+                .limit(50),
+            store.user_id
+                ? supabase.from('wallets').select('id, balance').eq('user_id', store.user_id).maybeSingle()
+                : Promise.resolve({ data: null, error: null }),
+        ]);
+
+        if (earningsRes.error) return { success: false, message: earningsRes.error.message, data: null };
+        if (withdrawalsRes.error) return { success: false, message: withdrawalsRes.error.message, data: null };
+        if (walletRes.error) return { success: false, message: walletRes.error.message, data: null };
+
+        let transactions: unknown[] = [];
+        if (walletRes.data?.id) {
+            const { data: txRows, error: txErr } = await supabase
+                .from('wallet_transactions')
+                .select('id, amount, type, description, order_id, created_at')
+                .eq('wallet_id', walletRes.data.id)
+                .order('created_at', { ascending: false })
+                .limit(50);
+            if (txErr) return { success: false, message: txErr.message, data: null };
+            transactions = txRows || [];
+        }
+
+        return {
+            success: true,
+            message: 'Store finance loaded',
+            data: {
+                discount: Number(store.discount || 0),
+                earnings: earningsRes.data,
+                wallet: walletRes.data ? { balance: Number(walletRes.data.balance || 0) } : null,
+                transactions,
+                withdrawals: withdrawalsRes.data || [],
+            },
+        };
+    }
+
     async getStore(id: string) {
         const { data, error } = await supabase
             .from('merchants')
@@ -596,6 +652,13 @@ export class AdminStoresService {
         if (updates.longitude !== undefined) {
             const n = Number(updates.longitude);
             patch.longitude = Number.isFinite(n) ? n : null;
+        }
+        if (updates.discount !== undefined) {
+            const d = Number(updates.discount);
+            if (!Number.isFinite(d) || d < 0 || d > 100) {
+                return { success: false, message: 'Discount must be a number from 0 to 100', data: null };
+            }
+            patch.discount = Math.round(d * 100) / 100;
         }
         if (updates.delivery_radius !== undefined) {
             patch.delivery_radius = Number(updates.delivery_radius) || null;
