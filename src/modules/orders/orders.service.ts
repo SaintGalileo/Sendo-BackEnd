@@ -1,5 +1,6 @@
 import { supabase } from '../../config/supabase';
 import { OrderStatus } from '../../common/constants/orderStatus';
+import { getOrderAutoCancelMs } from '../../common/utils/appSettings';
 import { CartService } from '../cart/cart.service';
 import { WalletService } from '../payments/wallet.service';
 import { SocketService } from '../notifications/socket.service';
@@ -425,8 +426,10 @@ export class OrdersService {
             console.error('[OrdersService] Failed to send push notification:', pushError.message);
         }
 
-        // 8. Auto-cancel if not accepted within 3 minutes (180,000 ms)
-        setTimeout(async () => {
+        // 8. Auto-cancel if not accepted in time. The window is the "cancel unaccepted orders after" business setting
+        // (3 minutes until an admin changes it); 0 switches automatic cancelling off.
+        const autoCancelMs = await getOrderAutoCancelMs();
+        if (autoCancelMs !== null) setTimeout(async () => {
             try {
                 // Check if order is still PENDING
                 const { data: currentOrder, error: fetchError } = await supabase
@@ -498,7 +501,7 @@ export class OrdersService {
             } catch (err) {
                 console.error('[OrdersService] Auto-cancel timeout error:', err);
             }
-        }, 3 * 60 * 1000);
+        }, autoCancelMs);
 
         return order;
     }
@@ -895,7 +898,9 @@ export class OrdersService {
 
     async autoCancelStaleOrders(userId?: string) {
         try {
-            const threeMinutesAgo = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+            const autoCancelMs = await getOrderAutoCancelMs();
+            if (autoCancelMs === null) return;
+            const threeMinutesAgo = new Date(Date.now() - autoCancelMs).toISOString();
             let query = supabase
                 .from('orders')
                 .select('id, status, payment_status, total_price, consumer_id, merchant_id, notes')

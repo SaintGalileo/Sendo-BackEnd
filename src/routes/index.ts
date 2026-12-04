@@ -18,6 +18,7 @@ import searchRoutes from '../modules/search/search.routes';
 import { reviewRoutes, storeReviewRoutes, courierReviewRoutes } from '../modules/reviews/reviews.routes';
 import adminRoutes from '../modules/admin/admin.routes';
 import utilityRoutes from '../modules/utility/utility.routes';
+import publicRoutes from '../modules/utility/public.routes';
 import serviceabilityRoutes from '../modules/serviceability/serviceability.routes';
 import bannersRoutes from '../modules/banners/banners.routes';
 import { eodRouter } from '../modules/eod/eod.routes';
@@ -68,6 +69,9 @@ router.use('/search', searchRoutes);
 
 // Public utility (contact numbers)
 router.use('/utility', utilityRoutes);
+
+// Unauthenticated, whitelisted content the apps need before sign-in (legal pages, public business details)
+router.use('/public', publicRoutes);
 
 // Admin Dashboard
 router.use('/admin', adminRoutes);

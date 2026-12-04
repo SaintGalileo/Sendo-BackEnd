@@ -1,6 +1,8 @@
 import { supabase } from '../../config/supabase';
 import { lagosDateKey, startOfLagosDate } from '../../common/utils/lagosTime';
 import { type AuditActor, requireAuditReason, writeAuditLog } from './admin.audit';
+import { merchantIdsForScope, normalizeScope } from './admin.scope';
+import { applyLagosDateRange, paginateArray, resolveEffectiveMerchantIds } from './admin.reports.helpers';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const num = (v: unknown) => Number(v || 0);
@@ -11,7 +13,7 @@ function fullName(u?: { first_name?: string | null; last_name?: string | null } 
 
 function paginate(page = 1, limit = 20) {
     const p = Math.max(page, 1);
-    const l = Math.min(Math.max(limit, 1), 100);
+    const l = Math.min(Math.max(limit, 1), 500);
     return { page: p, limit: l, from: (p - 1) * l, to: (p - 1) * l + l - 1 };
 }
 
@@ -36,23 +38,52 @@ function summarizeWithdrawals(rows: WithdrawRow[]) {
 
 export class AdminFinanceService {
     /** Read-only vendor wallets: six metrics per merchant. */
-    async getMerchantWallets(opts: { page?: number; limit?: number; search?: string }) {
-        const { page, limit, from, to } = paginate(opts.page, opts.limit);
+    async getMerchantWallets(opts: {
+        page?: number;
+        limit?: number;
+        search?: string;
+        zone?: string;
+        city?: string;
+        state?: string;
+        module?: string;
+    }) {
+        const { page, limit } = paginate(opts.page, opts.limit);
+        const scopeIds = await merchantIdsForScope({
+            zone: opts.zone,
+            city: opts.city,
+            state: opts.state,
+            module: opts.module,
+        });
+        if (scopeIds && scopeIds.length === 0) {
+            return {
+                success: true,
+                data: [],
+                summary: { totalCount: 0, totalEarned: 0, totalAvailable: 0, totalPending: 0, totalWithdrawn: 0 },
+                pagination: { page, limit, total: 0, totalPages: 0 },
+            };
+        }
 
         let query = supabase
             .from('merchants')
-            .select('id, name, user_id, logo_url, city, state', { count: 'exact' })
+            .select('id, name, user_id, logo_url, city, state, type')
             .order('name', { ascending: true })
-            .range(from, to);
+            .limit(2000);
+        if (scopeIds) query = query.in('id', scopeIds);
         if (opts.search?.trim()) query = query.ilike('name', `%${opts.search.trim().replace(/[%,]/g, '')}%`);
 
-        const { data: merchants, error, count } = await query;
+        const { data: merchants, error } = await query;
         if (error) return { success: false, message: error.message, data: null };
 
-        const ids = (merchants || []).map((m: any) => m.id);
-        const userIds = (merchants || []).map((m: any) => m.user_id).filter(Boolean);
+        const allMerchants = merchants || [];
+        const ids = allMerchants.map((m: any) => m.id);
+        const userIds = allMerchants.map((m: any) => m.user_id).filter(Boolean);
         if (ids.length === 0) {
-            return { success: true, data: [], pagination: { page, limit, total: count || 0, totalPages: 0 } };
+            return {
+                success: true,
+                data: [],
+                summary: { totalCount: 0, totalEarned: 0, totalAvailable: 0, totalPending: 0, totalWithdrawn: 0 },
+                pagination: { page, limit, total: 0, totalPages: 0 },
+            };
         }
 
         const [earningsRes, withdrawalsRes, walletsRes] = await Promise.all([
@@ -72,7 +103,7 @@ export class AdminFinanceService {
             withdrawalsBy.set(w.merchant_id, list);
         }
 
-        const data = (merchants || []).map((m: any) => {
+        const fullRows = allMerchants.map((m: any) => {
             const e = earningsBy.get(m.id);
             const w = walletBy.get(m.user_id);
             const sum = summarizeWithdrawals(withdrawalsBy.get(m.id) || []);
@@ -81,6 +112,7 @@ export class AdminFinanceService {
                 name: m.name,
                 logo_url: m.logo_url,
                 location: [m.city, m.state].filter(Boolean).join(', '),
+                module: m.type || null,
                 virtual_account: w
                     ? { bank_name: w.bank_name, account_number: w.account_number, account_name: w.account_name }
                     : null,
@@ -93,32 +125,53 @@ export class AdminFinanceService {
             };
         });
 
+        const summary = {
+            totalCount: fullRows.length,
+            totalEarned: round2(fullRows.reduce((s, r) => s + r.total_earned, 0)),
+            totalAvailable: round2(fullRows.reduce((s, r) => s + r.available_balance, 0)),
+            totalPending: round2(fullRows.reduce((s, r) => s + r.pending_withdrawals, 0)),
+            totalWithdrawn: round2(fullRows.reduce((s, r) => s + r.total_withdrawn, 0)),
+        };
+
+        const paged = paginateArray(fullRows, page, limit);
         return {
             success: true,
-            data,
-            pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) },
+            data: paged.items,
+            summary,
+            pagination: paged.pagination,
         };
     }
 
     /** Read-only rider wallets: six metrics per courier. Balance = earnings minus approved or paid withdrawals. */
     async getCourierWallets(opts: { page?: number; limit?: number; search?: string }) {
-        const { page, limit, from, to } = paginate(opts.page, opts.limit);
+        const { page, limit } = paginate(opts.page, opts.limit);
 
-        const { data: couriers, error, count } = await supabase
+        const { data: couriers, error } = await supabase
             .from('couriers')
-            .select('id, user_id, user:users!couriers_user_id_fkey(first_name, last_name, phone)', { count: 'exact' })
+            .select('id, name, vehicle_type, status, user_id, user:users!couriers_user_id_fkey(first_name, last_name, phone)')
             .order('created_at', { ascending: false })
-            .range(from, to);
+            .limit(2000);
         if (error) return { success: false, message: error.message, data: null };
 
         let list = (couriers || []) as any[];
         const q = opts.search?.trim().toLowerCase();
-        if (q) list = list.filter((c) => fullName(c.user).toLowerCase().includes(q) || String(c.user?.phone || '').includes(q));
+        if (q) {
+            list = list.filter((c) => {
+                const name = String(c.name || fullName(c.user)).toLowerCase();
+                const phone = String(c.user?.phone || '').toLowerCase();
+                return name.includes(q) || phone.includes(q);
+            });
+        }
 
         const ids = list.map((c) => c.id);
         const userIds = list.map((c) => c.user_id).filter(Boolean);
         if (ids.length === 0) {
-            return { success: true, data: [], pagination: { page, limit, total: count || 0, totalPages: 0 } };
+            return {
+                success: true,
+                data: [],
+                summary: { totalCount: 0, totalEarned: 0, totalAvailable: 0, totalPending: 0, totalWithdrawn: 0 },
+                pagination: { page, limit, total: 0, totalPages: 0 },
+            };
         }
 
         const [earningsRes, withdrawalsRes, walletsRes] = await Promise.all([
@@ -144,14 +197,15 @@ export class AdminFinanceService {
             withdrawalsBy.set(w.courier_id, l);
         }
 
-        const data = list.map((c) => {
+        const fullRows = list.map((c) => {
             const earned = earnedBy.get(c.id) || { total: 0, trips: 0 };
             const sum = summarizeWithdrawals(withdrawalsBy.get(c.id) || []);
             const w = walletBy.get(c.user_id);
             return {
                 id: c.id,
-                name: fullName(c.user) || 'Courier',
+                name: String(c.name || '').trim() || fullName(c.user) || 'Courier',
                 phone: c.user?.phone ?? null,
+                vehicle_type: c.vehicle_type ?? null,
                 virtual_account: w
                     ? { bank_name: w.bank_name, account_number: w.account_number, account_name: w.account_name }
                     : null,
@@ -164,10 +218,20 @@ export class AdminFinanceService {
             };
         });
 
+        const summary = {
+            totalCount: fullRows.length,
+            totalEarned: round2(fullRows.reduce((s, r) => s + r.total_earned, 0)),
+            totalAvailable: round2(fullRows.reduce((s, r) => s + r.available_balance, 0)),
+            totalPending: round2(fullRows.reduce((s, r) => s + r.pending_withdrawals, 0)),
+            totalWithdrawn: round2(fullRows.reduce((s, r) => s + r.total_withdrawn, 0)),
+        };
+
+        const paged = paginateArray(fullRows, page, limit);
         return {
             success: true,
-            data,
-            pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) },
+            data: paged.items,
+            summary,
+            pagination: paged.pagination,
         };
     }
 
@@ -217,19 +281,43 @@ export class AdminFinanceService {
     }
 
     /** Commission report: Sendo's share of delivery fees (fee minus courier payout) for delivered orders. */
-    async getCommissionReport(opts: { from?: string; to?: string }) {
+    async getCommissionReport(opts: {
+        from?: string;
+        to?: string;
+        zone?: string;
+        city?: string;
+        state?: string;
+        module?: string;
+        merchant_id?: string;
+        payment_method?: string;
+    }) {
+        const { city, state } = normalizeScope({ zone: opts.zone, city: opts.city, state: opts.state });
+        const scopeIds = await merchantIdsForScope({ module: opts.module, city, state });
+        const merchantIds = resolveEffectiveMerchantIds(scopeIds, opts.merchant_id);
+
+        if (merchantIds && merchantIds.length === 0) {
+            return {
+                success: true,
+                data: {
+                    totals: { orders: 0, delivery_fees: 0, courier_payouts: 0, commission: 0 },
+                    orders_without_courier: 0,
+                    by_day: [],
+                },
+            };
+        }
+
         let query = supabase
             .from('orders')
-            .select('id, created_at, delivery_fee, courier_earning, courier_id, platform_commission, status')
+            .select('id, created_at, delivery_fee, courier_earning, courier_id, platform_commission, payment_method, status, merchant_id')
             .eq('status', 'delivered')
             .order('created_at', { ascending: true })
             .limit(5000);
-        if (opts.from) query = query.gte('created_at', startOfLagosDate(opts.from).toISOString());
-        if (opts.to) {
-            const end = startOfLagosDate(opts.to);
-            end.setUTCDate(end.getUTCDate() + 1);
-            query = query.lt('created_at', end.toISOString());
+        query = applyLagosDateRange(query, opts.from, opts.to);
+        if (merchantIds) query = query.in('merchant_id', merchantIds);
+        if (opts.payment_method && opts.payment_method !== 'all') {
+            query = query.eq('payment_method', opts.payment_method.toLowerCase());
         }
+
         const { data, error } = await query;
         if (error) return { success: false, message: error.message, data: null };
 
