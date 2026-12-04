@@ -124,17 +124,22 @@ export class OrderSettlementService {
             merchantSettledGuard.add(orderId);
         }
 
-        // Atomic balance increment via RPC, with safe fallback
+        // Atomic balance increment via RPC, with safe fallback + rollback on failure
         const { error: rpcError } = await supabase.rpc('increment_merchant_earnings', {
             p_merchant_id: order.merchant_id,
             p_amount: merchantShare,
         });
 
         if (rpcError) {
-            if (isMissingRelationOrFunction(rpcError, 'increment_merchant_earnings')) {
+            try {
                 await this.merchantEarningsService.addEarning(order.merchant_id, merchantShare);
-            } else {
-                throw new Error(`Merchant balance credit error: ${rpcError.message}`);
+            } catch (fallbackErr: any) {
+                // Roll back ledger claim so a retry can cleanly settle the merchant
+                await supabase.from('merchant_earning_entries').delete().eq('order_id', orderId);
+                merchantSettledGuard.delete(orderId);
+                throw new Error(
+                    `Merchant balance credit error: ${fallbackErr?.message || rpcError.message}`,
+                );
             }
         }
 

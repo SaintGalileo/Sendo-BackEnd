@@ -75,7 +75,43 @@ export class MerchantEarningsService {
     }
 
     async getEarnings(merchantId: string) {
-        const earnings = await this.getOrCreateEarnings(merchantId);
+        let earnings = await this.getOrCreateEarnings(merchantId);
+
+        // Self-heal if ledger entries exist but merchant_earnings row was never credited
+        if (Number(earnings.total_earnings || 0) === 0) {
+            const { data: entries } = await supabase
+                .from('merchant_earning_entries')
+                .select('amount')
+                .eq('merchant_id', merchantId);
+
+            if (entries && entries.length > 0) {
+                const ledgerTotal = Number(
+                    entries.reduce((sum: number, r: any) => sum + Number(r.amount || 0), 0).toFixed(2),
+                );
+                if (ledgerTotal > 0) {
+                    const { data: withdrawals } = await supabase
+                        .from('merchant_withdrawals')
+                        .select('amount, status')
+                        .eq('merchant_id', merchantId);
+
+                    const withdrawn = (withdrawals || []).reduce((sum: number, w: any) => {
+                        const st = String(w.status || '').toLowerCase();
+                        if (st === 'rejected' || st === 'cancelled' || st === 'failed') return sum;
+                        return sum + Number(w.amount || 0);
+                    }, 0);
+
+                    const nextBalance = Math.max(0, Number((ledgerTotal - withdrawn).toFixed(2)));
+                    const { data: synced } = await supabase
+                        .from('merchant_earnings')
+                        .update({ total_earnings: ledgerTotal, current_balance: nextBalance })
+                        .eq('id', earnings.id)
+                        .select()
+                        .single();
+                    if (synced) earnings = synced;
+                }
+            }
+        }
+
         return {
             totalEarnings: Number(earnings.total_earnings || 0),
             currentBalance: Number(earnings.current_balance || 0),
