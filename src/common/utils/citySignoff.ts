@@ -1,11 +1,8 @@
 /**
- * Who must sign off a payout. Every payout needs two different people: a super admin, and the city admin for the
- * payee's state (the person on the ground). Pure rules, no I/O, so they can be tested alone.
+ * Who must sign off a payout. Pure rules, no I/O, so they can be tested alone.
  *
- * - State known and it has a city admin assigned: one approver must be a super admin and the other that city admin.
- * - State known but no city admin is assigned to it: a super admin must be one of the two (the other can be any
- *   finance approver).
- * - State unknown: treated as needing any city admin plus a super admin, so it is never easier than a known state.
+ * - The payee's state has a city admin: one approver is a super admin and the other is that state's city admin.
+ * - The payee's state has no city admin, or the state is unknown: two different super admins.
  */
 
 export type Approver = {
@@ -35,13 +32,13 @@ export type SignoffInput = {
 
 export type SignoffResult = { ok: true } | { ok: false; message: string };
 
-function isCityAdminFor(a: Approver, state: string | null): boolean {
-    if (!state) return a.cityStates.length > 0;
-    return a.cityStates.includes(normalizeStateKey(state));
+/** A city admin only counts for their own state. An unknown state has no city admin. */
+export function cityRequired(state: string | null, stateHasCityAdmin: boolean): boolean {
+    return Boolean(state) && stateHasCityAdmin;
 }
 
-export function cityRequired(state: string | null, stateHasCityAdmin: boolean): boolean {
-    return state ? stateHasCityAdmin : true;
+function isCityAdminFor(a: Approver, state: string | null): boolean {
+    return Boolean(state) && a.cityStates.includes(normalizeStateKey(state));
 }
 
 export function checkSignoff(input: SignoffInput): SignoffResult {
@@ -52,25 +49,29 @@ export function checkSignoff(input: SignoffInput): SignoffResult {
     const aCity = isCityAdminFor(a, input.state);
 
     if (!input.first) {
-        // First approval: the approver must be able to be part of a valid pair.
-        if (required && !aSuper && !aCity) {
-            return {
-                ok: false,
-                message: `Only a super admin or the city admin for ${label} can approve this payout.`,
-            };
+        if (required) {
+            if (!aSuper && !aCity) {
+                return { ok: false, message: `Only a super admin or the city admin for ${label} can approve this payout.` };
+            }
+            return { ok: true };
+        }
+        if (!aSuper) {
+            return { ok: false, message: `Only a super admin can start approval for ${label}. Two super admins are needed.` };
         }
         return { ok: true };
     }
 
     const f = input.first;
+    if (f.id === a.id) return { ok: false, message: 'The same person cannot approve twice.' };
     const fSuper = f.isSuperAdmin;
     const fCity = isCityAdminFor(f, input.state);
-    const valid = required ? (fSuper && aCity) || (aSuper && fCity) : fSuper || aSuper;
-    if (valid) return { ok: true };
 
     if (!required) {
-        return { ok: false, message: 'A super admin must sign off this payout. Neither approver is a super admin.' };
+        if (fSuper && aSuper) return { ok: true };
+        return { ok: false, message: `${label} has no city admin, so two super admins must approve this payout.` };
     }
+
+    if ((fSuper && aCity) || (aSuper && fCity)) return { ok: true };
     if (fSuper && !aCity) {
         return { ok: false, message: `A super admin has approved. The city admin for ${label} must give the second approval.` };
     }
