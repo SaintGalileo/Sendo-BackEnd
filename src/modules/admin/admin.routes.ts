@@ -11,6 +11,7 @@ import { AdminDashboardController } from './admin.dashboard.controller';
 import { AdminTransactionsController } from './admin.transactions.controller';
 import { AdminFinanceController } from './admin.finance.controller';
 import { AdminBankChangeController } from './admin.bankChange.controller';
+import { AdminKycController } from './admin.kyc.controller';
 import { AdminItemsController } from './admin.items.controller';
 import { AdminCategoriesController } from './admin.categories.controller';
 import { AdminAttributesController } from './admin.attributes.controller';
@@ -49,6 +50,7 @@ const dashboardCtrl = new AdminDashboardController();
 const transactionsCtrl = new AdminTransactionsController();
 const financeCtrl = new AdminFinanceController();
 const bankChangeCtrl = new AdminBankChangeController();
+const kycCtrl = new AdminKycController();
 const itemsCtrl = new AdminItemsController();
 const categoriesCtrl = new AdminCategoriesController();
 const attributesCtrl = new AdminAttributesController();
@@ -164,6 +166,16 @@ router.post('/dispatch/orders/:orderId/assign', dispatchCtrl.assignCourier);
 // ── Payout bank changes (review queue) ──
 router.get('/bank-changes', bankChangeCtrl.list);
 router.put('/bank-changes/:id/status', bankChangeCtrl.decide);
+
+// ── KYC (regional officers, evidence, inspection) ──
+router.get('/kyc/queue', kycCtrl.queue);
+router.get('/kyc/officer-candidates', kycCtrl.officerCandidates);
+router.get('/kyc/region-officers', kycCtrl.regionOfficers);
+router.put('/kyc/region-officers', kycCtrl.setRegionOfficers);
+router.get('/kyc/merchants/:merchantId', kycCtrl.getCase);
+router.post('/kyc/merchants/:merchantId/assign', kycCtrl.assign);
+router.post('/kyc/merchants/:merchantId/documents', kycCtrl.addDocument);
+router.put('/kyc/merchants/:merchantId/inspection', kycCtrl.saveInspection);
 
 // ── Transactions ──
 // ── Finance (wallets, funds, commission, reconciliation) ──
