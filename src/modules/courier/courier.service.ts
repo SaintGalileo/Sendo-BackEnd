@@ -206,8 +206,35 @@ export class CourierService {
         return data;
     }
 
-    async updateProfile(userId: string, updateData: any) {
+    /** The courier row plus the account details that live on `users`, flattened for the app. */
+    async getProfileWithUser(userId: string) {
         const profile = await this.getProfile(userId);
+        const { data } = await supabase
+            .from('couriers')
+            .select('*, user:users!couriers_user_id_fkey(first_name, last_name, phone, email, avatar_url)')
+            .eq('id', profile.id)
+            .maybeSingle();
+
+        const row: any = data ?? profile;
+        const user = row.user ?? null;
+        return {
+            ...row,
+            first_name: user?.first_name ?? null,
+            last_name: user?.last_name ?? null,
+            phone: user?.phone ?? null,
+            email: user?.email ?? null,
+            avatar_url: row.avatar_url ?? user?.avatar_url ?? null,
+        };
+    }
+
+    async updateProfile(userId: string, rawUpdate: any) {
+        const profile = await this.getProfile(userId);
+        // The profile response carries joined account fields. They are not courier columns, so drop them
+        // if an app sends the whole object back, along with identifiers that must never change.
+        const updateData = { ...(rawUpdate || {}) };
+        for (const key of ['user', 'first_name', 'last_name', 'phone', 'email', 'id', 'user_id', 'created_at']) {
+            delete updateData[key];
+        }
         const { data, error } = await supabase
             .from('couriers')
             .update(updateData)

@@ -336,6 +336,7 @@ router.delete('/zones/:id', requireSuperAdmin, zonesCtrl.deleteZone);
 // ── Delivery ──
 router.get('/delivery/configuration', deliveryCtrl.getDeliveryConfig);
 router.put('/delivery/configuration', requireSuperAdmin, deliveryCtrl.updateDeliveryConfig);
+router.get('/delivery/effective-pricing', deliveryCtrl.getEffectivePricing);
 router.get('/delivery/vehicle-categories', deliveryCtrl.getVehicleCategories);
 router.put('/delivery/vehicle-categories/:id', deliveryCtrl.updateVehicleCategory);
 

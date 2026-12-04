@@ -1,4 +1,7 @@
 import { supabase } from '../../config/supabase';
+import { locationService } from '../orders/location.service';
+import { validateDeliveryConfigUpdate } from '../../common/utils/deliveryPricing';
+import { type AuditActor, requireAuditReason, sanitizeForAudit, writeAuditLog } from './admin.audit';
 
 const DEFAULT_DELIVERY_CONFIG = {
     base_fee: 0,
@@ -24,15 +27,42 @@ export class AdminDeliveryService {
         }
     }
 
-    async updateDeliveryConfig(updates: Record<string, any>) {
+    /** Live pricing the platform is charging with right now, after safety fallbacks. */
+    async getEffectivePricing() {
+        await locationService.refreshPricing(true);
+        return { success: true, data: locationService.getPricing() };
+    }
+
+    async updateDeliveryConfig(updates: Record<string, any>, audit: { actor: AuditActor; reason: string }) {
+        const reason = requireAuditReason(audit.reason);
+        if (!reason) return { success: false, message: 'A note is required (min 3 characters)' };
+
+        const checked = validateDeliveryConfigUpdate(updates || {});
+        if (!checked.ok) return { success: false, message: checked.message };
+        if (Object.keys(checked.values).length === 0) return { success: false, message: 'No fields to update' };
+
         try {
+            const { data: before } = await supabase.from('delivery_config').select('*').eq('id', 'default').maybeSingle();
+
             const { data, error } = await supabase
                 .from('delivery_config')
-                .upsert([{ id: 'default', ...updates }])
+                .upsert([{ id: 'default', ...checked.values, updated_at: new Date().toISOString() }])
                 .select()
                 .single();
 
             if (error) return { success: false, message: error.message };
+
+            await locationService.refreshPricing(true);
+            await writeAuditLog({
+                action: 'update',
+                entityType: 'delivery_config',
+                entityId: 'default',
+                entityLabel: 'Delivery fees and commission',
+                reason,
+                before: sanitizeForAudit(before),
+                after: sanitizeForAudit(data),
+                actor: audit.actor,
+            });
             return { success: true, message: 'Delivery config updated', data };
         } catch (e: any) {
             return { success: false, message: e.message || 'Failed to update delivery config' };
@@ -53,16 +83,48 @@ export class AdminDeliveryService {
         }
     }
 
-    async updateVehicleCategory(id: string, updates: Record<string, any>) {
+    async updateVehicleCategory(id: string, updates: Record<string, any>, audit: { actor: AuditActor; reason: string }) {
+        const reason = requireAuditReason(audit.reason);
+        if (!reason) return { success: false, message: 'A note is required (min 3 characters)' };
+
+        const patch: Record<string, unknown> = {};
+        if (updates.name !== undefined) {
+            const name = String(updates.name ?? '').trim();
+            if (!name) return { success: false, message: 'Name cannot be empty' };
+            patch.name = name;
+        }
+        if (updates.description !== undefined) patch.description = String(updates.description ?? '').trim() || null;
+        if (updates.status !== undefined) patch.status = Boolean(updates.status);
+        for (const key of ['base_fee', 'per_km_charge'] as const) {
+            if (updates[key] === undefined) continue;
+            const n = Number(updates[key]);
+            if (!Number.isFinite(n) || n < 0) return { success: false, message: `${key.replace(/_/g, ' ')} must be 0 or more` };
+            patch[key] = n;
+        }
+        if (Object.keys(patch).length === 0) return { success: false, message: 'No fields to update' };
+
         try {
+            const { data: before } = await supabase.from('vehicle_categories').select('*').eq('id', id).maybeSingle();
             const { data, error } = await supabase
                 .from('vehicle_categories')
-                .update(updates)
+                .update({ ...patch, updated_at: new Date().toISOString() })
                 .eq('id', id)
                 .select()
                 .single();
 
             if (error) return { success: false, message: error.message };
+
+            await locationService.refreshPricing(true);
+            await writeAuditLog({
+                action: 'update',
+                entityType: 'vehicle_category',
+                entityId: id,
+                entityLabel: data?.name ?? null,
+                reason,
+                before: sanitizeForAudit(before),
+                after: sanitizeForAudit(data),
+                actor: audit.actor,
+            });
             return { success: true, message: 'Vehicle category updated', data };
         } catch (e: any) {
             return { success: false, message: e.message || 'Failed to update vehicle category' };

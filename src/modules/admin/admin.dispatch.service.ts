@@ -442,7 +442,7 @@ export class AdminDispatchService {
     async assignCourier(orderId: string, courierId: string) {
         const { data: courier, error: courierError } = await supabase
             .from('couriers')
-            .select('id, user_id, name, is_online')
+            .select('id, user_id, name, is_online, vehicle_type')
             .eq('id', courierId)
             .single();
 
@@ -522,7 +522,7 @@ export class AdminDispatchService {
                 courierPoint,
                 merchantPoint,
                 customerPoint,
-                { useCache: false },
+                { useCache: false, vehicleType: (courier as any).vehicle_type },
             );
             const effectiveFee = Math.max(trip.fee, Number((order as any).delivery_fee || 0));
             const courierEarning = locationService.calculateCourierEarning(effectiveFee);
