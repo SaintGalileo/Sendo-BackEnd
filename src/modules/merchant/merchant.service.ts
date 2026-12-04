@@ -5,6 +5,7 @@ import { SocketService } from '../notifications/socket.service';
 import { EmailService } from '../notifications/email.service';
 import { MerchantEarningsService } from './earnings.service';
 import { bankChangeService } from '../admin/bankChange.service';
+import { kycService } from '../admin/kyc.service';
 import { OrderStatus } from '../../common/constants/orderStatus';
 import type { MerchantType } from '../admin/moduleMerchantTypes';
 
@@ -682,6 +683,9 @@ export class MerchantOnboardingService {
         } catch (e: any) {
             console.warn('[submitVerification] Insert to merchant_verifications warning:', e.message);
         }
+
+        // Route the new submission to the regional officer for this state (best effort).
+        await kycService.autoAssign(merchantId);
 
         // Never downgrade a store that is already verified: a resubmission is recorded for review only.
         const { data: updatedMerchant, error: mError } = await supabase
