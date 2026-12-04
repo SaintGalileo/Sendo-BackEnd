@@ -18,11 +18,13 @@ export const isMerchantAvailable = (merchant: any): boolean => {
         return false;
     }
 
-    const now = new Date();
+    // Evaluate against canonical store timezone (Africa/Lagos, fixed UTC+1)
+    // so store open/closed status is identical regardless of server or user timezone.
+    const watNow = new Date(Date.now() + 60 * 60 * 1000);
 
     // 2. Active Days Check
     const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    const currentDayName = dayNames[now.getDay()];
+    const currentDayName = dayNames[watNow.getUTCDay()];
 
     if (merchant.active_days && Array.isArray(merchant.active_days) && merchant.active_days.length > 0) {
         // Ensure case-insensitive comparison
@@ -42,7 +44,8 @@ export const isMerchantAvailable = (merchant: any): boolean => {
         return timeStr.padStart(8, '0');
     };
 
-    const currentTimeString = now.toTimeString().split(' ')[0]; // "HH:mm:ss"
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const currentTimeString = `${pad2(watNow.getUTCHours())}:${pad2(watNow.getUTCMinutes())}:${pad2(watNow.getUTCSeconds())}`;
     const openingTime = normalizeTime(merchant.opening_time);
     const closingTime = normalizeTime(merchant.closing_time);
 

@@ -80,7 +80,7 @@ export class MerchantOnboardingService {
                     active_days: activeDays,
                     off_days: offDays,
                     is_pickup_only: isPickupOnly,
-                    fulfillment_modes: isPickupOnly ? 'pickup' : 'delivery',
+                    fulfillment_modes: isPickupOnly ? 'pickup' : 'both',
                     delivery_radius: deliveryRadius,
                     preparation_time: normalizePreparationTime(preparationTime),
                     delivery_fee: deliveryFee
