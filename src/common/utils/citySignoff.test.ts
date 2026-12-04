@@ -9,6 +9,8 @@ const plainAdmin: Approver = { id: 'p', isSuperAdmin: false, cityStates: [] };
 
 const uyo = { state: 'Akwa Ibom', stateHasCityAdmin: true };
 const calabar = { state: 'Cross River State', stateHasCityAdmin: true };
+const lagos = { state: 'Lagos', stateHasCityAdmin: false };
+const unknown = { state: null, stateHasCityAdmin: false };
 
 describe('normalizeStateKey', () => {
     it('ignores case, a trailing "State" and extra spaces', () => {
@@ -16,27 +18,19 @@ describe('normalizeStateKey', () => {
     });
 });
 
-describe('first approval', () => {
-    it('lets a super admin start', () => {
+describe('state with a city admin', () => {
+    it("first approval: a super admin or that state's city admin may start", () => {
         expect(checkSignoff({ ...uyo, approver: superAdmin }).ok).toBe(true);
-    });
-    it("lets the state's city admin start", () => {
         expect(checkSignoff({ ...uyo, approver: blessing }).ok).toBe(true);
     });
-    it("blocks another state's city admin", () => {
+    it("first approval: another state's city admin cannot start", () => {
         expect(checkSignoff({ ...uyo, approver: margaret }).ok).toBe(false);
     });
-    it('blocks an admin who is neither', () => {
-        const r = checkSignoff({ ...uyo, approver: plainAdmin });
-        expect(r.ok).toBe(false);
+    it('first approval: a plain admin cannot start', () => {
+        expect(checkSignoff({ ...uyo, approver: plainAdmin }).ok).toBe(false);
     });
-});
-
-describe('second approval, state with a city admin', () => {
-    it('accepts super admin then the city admin', () => {
+    it('accepts super admin then the city admin, in either order', () => {
         expect(checkSignoff({ ...uyo, first: superAdmin, approver: blessing }).ok).toBe(true);
-    });
-    it('accepts the city admin then a super admin', () => {
         expect(checkSignoff({ ...calabar, first: margaret, approver: superAdmin }).ok).toBe(true);
     });
     it('rejects two super admins', () => {
@@ -58,24 +52,32 @@ describe('second approval, state with a city admin', () => {
         expect(checkSignoff({ ...uyo, first: superAndCity, approver: blessing }).ok).toBe(true);
         expect(checkSignoff({ ...uyo, first: superAndCity, approver: plainAdmin }).ok).toBe(false);
     });
-});
-
-describe('state without a city admin', () => {
-    const lagos = { state: 'Lagos', stateHasCityAdmin: false };
-    it('lets anyone start', () => {
-        expect(checkSignoff({ ...lagos, approver: plainAdmin }).ok).toBe(true);
-    });
-    it('needs a super admin in the pair', () => {
-        expect(checkSignoff({ ...lagos, first: plainAdmin, approver: superAdmin }).ok).toBe(true);
-        expect(checkSignoff({ ...lagos, first: plainAdmin, approver: blessing }).ok).toBe(false);
+    it('blocks the same person approving twice', () => {
+        expect(checkSignoff({ ...uyo, first: superAdmin, approver: superAdmin }).ok).toBe(false);
     });
 });
 
-describe('unknown state', () => {
-    const unknown = { state: null, stateHasCityAdmin: false };
-    it('needs any city admin plus a super admin', () => {
-        expect(checkSignoff({ ...unknown, first: superAdmin, approver: margaret }).ok).toBe(true);
-        expect(checkSignoff({ ...unknown, first: superAdmin, approver: plainAdmin }).ok).toBe(false);
-        expect(checkSignoff({ ...unknown, approver: plainAdmin }).ok).toBe(false);
+describe('state without a city admin: two super admins', () => {
+    it('first approval needs a super admin', () => {
+        expect(checkSignoff({ ...lagos, approver: superAdmin }).ok).toBe(true);
+        expect(checkSignoff({ ...lagos, approver: plainAdmin }).ok).toBe(false);
+        expect(checkSignoff({ ...lagos, approver: blessing }).ok).toBe(false);
+    });
+    it('second approval must also be a super admin', () => {
+        expect(checkSignoff({ ...lagos, first: superAdmin, approver: otherSuper }).ok).toBe(true);
+        expect(checkSignoff({ ...lagos, first: superAdmin, approver: plainAdmin }).ok).toBe(false);
+        expect(checkSignoff({ ...lagos, first: superAdmin, approver: blessing }).ok).toBe(false);
+    });
+    it('blocks the same super admin approving twice', () => {
+        expect(checkSignoff({ ...lagos, first: superAdmin, approver: superAdmin }).ok).toBe(false);
+    });
+});
+
+describe('unknown state: two super admins', () => {
+    it('needs two different super admins', () => {
+        expect(checkSignoff({ ...unknown, approver: superAdmin }).ok).toBe(true);
+        expect(checkSignoff({ ...unknown, approver: margaret }).ok).toBe(false);
+        expect(checkSignoff({ ...unknown, first: superAdmin, approver: otherSuper }).ok).toBe(true);
+        expect(checkSignoff({ ...unknown, first: superAdmin, approver: margaret }).ok).toBe(false);
     });
 });
