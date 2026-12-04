@@ -9,6 +9,7 @@ import { AdminDispatchController } from './admin.dispatch.controller';
 import { AdminCouponsController } from './admin.coupons.controller';
 import { AdminDashboardController } from './admin.dashboard.controller';
 import { AdminTransactionsController } from './admin.transactions.controller';
+import { AdminFinanceController } from './admin.finance.controller';
 import { AdminItemsController } from './admin.items.controller';
 import { AdminCategoriesController } from './admin.categories.controller';
 import { AdminAttributesController } from './admin.attributes.controller';
@@ -45,6 +46,7 @@ const dispatchCtrl = new AdminDispatchController();
 const couponsCtrl = new AdminCouponsController();
 const dashboardCtrl = new AdminDashboardController();
 const transactionsCtrl = new AdminTransactionsController();
+const financeCtrl = new AdminFinanceController();
 const itemsCtrl = new AdminItemsController();
 const categoriesCtrl = new AdminCategoriesController();
 const attributesCtrl = new AdminAttributesController();
@@ -158,6 +160,13 @@ router.get('/dispatch/orders/:orderId/recommended-couriers', dispatchCtrl.getRec
 router.post('/dispatch/orders/:orderId/assign', dispatchCtrl.assignCourier);
 
 // ── Transactions ──
+// ── Finance (wallets, funds, commission, reconciliation) ──
+router.get('/transactions/finance/wallets/merchants', financeCtrl.merchantWallets);
+router.get('/transactions/finance/wallets/couriers', financeCtrl.courierWallets);
+router.get('/transactions/finance/funds-overview', financeCtrl.fundsOverview);
+router.get('/transactions/finance/commission-report', financeCtrl.commissionReport);
+router.get('/transactions/finance/reconciliation', financeCtrl.getReconciliation);
+router.post('/transactions/finance/reconciliation', financeCtrl.closeReconciliation);
 router.get('/transactions/report', transactionsCtrl.getTransactionReport);
 router.get('/transactions/account', transactionsCtrl.getAccountTransactions);
 router.post('/transactions/account', transactionsCtrl.createAccountTransaction);

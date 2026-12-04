@@ -3,6 +3,9 @@ import { LAGOS_TIMEZONE, lagosDateKey } from '../../common/utils/lagosTime';
 import { MerchantEarningsService } from '../merchant/earnings.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EmailService } from '../notifications/email.service';
+import { decideApproval, isComplete } from '../../common/utils/twoPersonApproval';
+import { type AuditActor, writeAuditLog } from './admin.audit';
+import { recordLedgerEntry } from './ledger.service';
 
 interface PaginationFilters {
     page?: number;
@@ -348,79 +351,193 @@ export class AdminTransactionsService {
         return queryWithdrawTable('store', filters);
     }
 
-    async updateStoreWithdrawalStatus(id: string, status: string, reason?: string | null) {
+    async updateStoreWithdrawalStatus(
+        id: string,
+        status: string,
+        reason?: string | null,
+        actor?: AuditActor | null,
+    ) {
+        return this.decideWithdrawal('store', id, status, reason, actor);
+    }
+
+    /**
+     * Shared by store and courier withdrawals.
+     * Approving needs TWO different finance approvers: the first records an approval (no money moves),
+     * the second releases the request. Rejecting needs one approver and a reason.
+     */
+    private async decideWithdrawal(
+        kind: 'store' | 'courier',
+        id: string,
+        status: string,
+        reason: string | null | undefined,
+        actor: AuditActor | null | undefined,
+    ) {
+        const table = kind === 'store' ? 'withdrawal_requests' : 'courier_withdrawal_requests';
+        const label = kind === 'store' ? 'Withdrawal request' : 'Courier withdrawal request';
+        const fail = (message: string, extra: Record<string, unknown> = {}) => ({
+            success: false as const,
+            message,
+            data: null,
+            ...extra,
+        });
+
+        if (!actor?.id) return fail('Unauthorized', { statusCode: 401 });
+
         const normalized = String(status || '').trim().toLowerCase();
         if (!['approved', 'paid', 'rejected', 'denied', 'pending'].includes(normalized)) {
-            return { success: false, message: 'Invalid withdrawal status', data: null };
+            return fail('Invalid withdrawal status');
         }
         const finalStatus = normalized === 'denied' ? 'rejected' : normalized;
+        const note = reason && reason.trim() ? reason.trim() : null;
 
-        const { data: existing, error: findErr } = await supabase
-            .from('withdrawal_requests')
-            .select('*')
-            .eq('id', id)
-            .maybeSingle();
+        const { data: existing, error: findErr } = await supabase.from(table).select('*').eq('id', id).maybeSingle();
+        if (findErr || !existing) return fail(findErr?.message || `${label} not found`);
 
-        if (findErr || !existing) {
-            return { success: false, message: findErr?.message || 'Withdrawal request not found', data: null };
-        }
-
-        const wasAlreadyPaid = ['approved', 'paid'].includes(String(existing.status || '').toLowerCase());
-        const isApproving = ['approved', 'paid'].includes(finalStatus);
-
-        if (isApproving && !wasAlreadyPaid && existing.merchant_id) {
-            try {
-                const earningsService = new MerchantEarningsService();
-                await earningsService.debitBalance(existing.merchant_id, Number(existing.amount || 0));
-            } catch (debitErr: any) {
-                return {
-                    success: false,
-                    message: debitErr?.message || 'Failed to debit merchant earnings balance',
-                    data: null,
-                };
-            }
-        }
-
-        const updates: Record<string, unknown> = {
-            status: finalStatus,
-            updated_at: new Date().toISOString(),
+        const audit = async (action: string, extra: Record<string, unknown>, defaultReason: string) => {
+            await writeAuditLog({
+                action: 'update',
+                entityType: kind === 'store' ? 'withdrawal_request' : 'courier_withdrawal_request',
+                entityId: id,
+                entityLabel: `${action} - ₦${Number(existing.amount || 0).toLocaleString('en-NG')}`,
+                reason: note && note.length >= 3 ? note : defaultReason,
+                before: { status: existing.status, first_approved_by: existing.first_approved_by ?? null },
+                after: extra,
+                actor,
+            }).catch(() => undefined);
         };
-        if (reason && reason.trim()) {
-            updates.rejection_reason = reason.trim();
+
+        if (finalStatus === 'pending') {
+            return fail('A request cannot be moved back to pending');
         }
 
-        let { data, error } = await supabase
-            .from('withdrawal_requests')
-            .update(updates)
-            .eq('id', id)
-            .select('*')
-            .single();
-
-        if (error && (error as any).code === 'PGRST204') {
-            const retry = await supabase
-                .from('withdrawal_requests')
-                .update({ status: finalStatus })
+        // Rejection: one approver, with a reason, only while still open.
+        if (finalStatus === 'rejected') {
+            if (isComplete(existing)) return fail('This request is already approved and cannot be rejected');
+            if (!note || note.length < 3) return fail('A reason is required to reject a withdrawal');
+            const { data, error } = await supabase
+                .from(table)
+                .update({ status: 'rejected', rejection_reason: note, updated_at: new Date().toISOString() })
                 .eq('id', id)
                 .select('*')
                 .single();
-            data = retry.data;
-            error = retry.error;
+            if (error) return fail(error.message);
+            await audit('Rejected', { status: 'rejected' }, 'Withdrawal rejected');
+            return { success: true, message: `${label} marked as rejected`, data };
         }
 
-        if (error) {
-            return { success: false, message: error.message, data: null };
+        // Marking an already two-person-approved request as paid (the bank transfer was completed).
+        if (String(existing.status || '').toLowerCase() === 'approved' && finalStatus === 'paid') {
+            const { data, error } = await supabase
+                .from(table)
+                .update({ status: 'paid', paid_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+                .eq('id', id)
+                .eq('status', 'approved')
+                .select('*')
+                .single();
+            if (error) return fail(error.message);
+            await audit('Marked paid', { status: 'paid' }, 'Withdrawal marked as paid');
+            return { success: true, message: `${label} marked as paid`, data };
         }
 
-        if (isApproving && !wasAlreadyPaid) {
-            await this.notifyWithdrawalApproved(data).catch((err) => {
-                console.warn('[updateStoreWithdrawalStatus] Notification warning:', err?.message || err);
-            });
+        const decision = decideApproval(existing, actor.id);
+
+        if (decision.action === 'already_complete') {
+            return { success: true, message: `${label} is already ${existing.status}`, data: existing };
         }
+        if (decision.action === 'blocked') {
+            return fail(decision.message, { statusCode: decision.code === 'self_approval' ? 403 : 400 });
+        }
+
+        const nowIso = new Date().toISOString();
+
+        if (decision.action === 'first') {
+            const { data, error } = await supabase
+                .from(table)
+                .update({ first_approved_by: actor.id, first_approved_at: nowIso, updated_at: nowIso })
+                .eq('id', id)
+                .eq('status', 'pending')
+                .is('first_approved_by', null)
+                .select('*')
+                .single();
+            if (error || !data) return fail(error?.message || 'This request was just updated by someone else. Refresh and try again.');
+            await audit('First approval', { first_approved_by: actor.id }, 'First approval recorded');
+            return {
+                success: true,
+                message: 'First approval recorded. A different finance approver must give the second approval before funds are released.',
+                awaitingSecondApproval: true,
+                data,
+            };
+        }
+
+        // Second approval: check funds, claim the row, debit, record in the ledger.
+        const amount = Number(existing.amount || 0);
+
+        if (kind === 'courier' && existing.courier_id) {
+            const [{ data: earnRows }, { data: paidRows }] = await Promise.all([
+                supabase.from('courier_earnings').select('amount').eq('courier_id', existing.courier_id),
+                supabase
+                    .from('courier_withdrawal_requests')
+                    .select('amount')
+                    .eq('courier_id', existing.courier_id)
+                    .in('status', ['approved', 'paid']),
+            ]);
+            const totalEarned = (earnRows || []).reduce((s, r: any) => s + Number(r.amount || 0), 0);
+            const totalWithdrawn = (paidRows || []).reduce((s, r: any) => s + Number(r.amount || 0), 0);
+            const available = Math.max(0, totalEarned - totalWithdrawn);
+            if (available < amount) {
+                return fail(
+                    `Insufficient courier balance (available: ₦${available.toLocaleString()}, requested: ₦${amount.toLocaleString()})`,
+                );
+            }
+        }
+
+        const claim = await supabase
+            .from(table)
+            .update({ status: 'approved', second_approved_by: actor.id, second_approved_at: nowIso, updated_at: nowIso })
+            .eq('id', id)
+            .eq('status', 'pending')
+            .eq('first_approved_by', existing.first_approved_by)
+            .select('*')
+            .single();
+        if (claim.error || !claim.data) {
+            return fail(claim.error?.message || 'This request was just updated by someone else. Refresh and try again.');
+        }
+
+        if (kind === 'store' && existing.merchant_id) {
+            try {
+                await new MerchantEarningsService().debitBalance(existing.merchant_id, amount);
+            } catch (debitErr: any) {
+                // Undo the claim so the request can be retried once the balance is sorted out.
+                await supabase
+                    .from(table)
+                    .update({ status: 'pending', second_approved_by: null, second_approved_at: null })
+                    .eq('id', id);
+                return fail(debitErr?.message || 'Failed to debit merchant earnings balance');
+            }
+        }
+
+        await recordLedgerEntry({
+            entryType: 'withdrawal_payout',
+            partyType: kind === 'store' ? 'merchant' : 'courier',
+            partyId: kind === 'store' ? existing.merchant_id : existing.courier_id,
+            direction: 'debit',
+            amount,
+            withdrawalId: id,
+            reference: `withdrawal:${id}:payout`,
+            description: `Payout approved by two approvers to ${existing.bank_name || 'bank'} ${existing.account_number || ''}`.trim(),
+            createdBy: actor.id,
+        });
+        await audit('Second approval', { status: 'approved', second_approved_by: actor.id }, 'Second approval, payout released');
+
+        const notify = kind === 'store' ? this.notifyWithdrawalApproved(claim.data) : this.notifyCourierWithdrawalApproved(claim.data);
+        await notify.catch((err) => {
+            console.warn('[decideWithdrawal] Notification warning:', err?.message || err);
+        });
 
         return {
             success: true,
-            message: `Withdrawal request marked as ${finalStatus}`,
-            data,
+            message: `${label} approved by two approvers. Transfer the funds, then mark it as paid.`,
+            data: claim.data,
         };
     }
 
@@ -555,89 +672,13 @@ export class AdminTransactionsService {
         return queryWithdrawTable('courier', filters);
     }
 
-    async updateCourierWithdrawalStatus(id: string, status: string, reason?: string | null) {
-        const normalized = String(status || '').trim().toLowerCase();
-        if (!['approved', 'paid', 'rejected', 'denied', 'pending'].includes(normalized)) {
-            return { success: false, message: 'Invalid withdrawal status', data: null };
-        }
-        const finalStatus = normalized === 'denied' ? 'rejected' : normalized;
-
-        const { data: existing, error: findErr } = await supabase
-            .from('courier_withdrawal_requests')
-            .select('*')
-            .eq('id', id)
-            .maybeSingle();
-
-        if (findErr || !existing) {
-            return { success: false, message: findErr?.message || 'Courier withdrawal request not found', data: null };
-        }
-
-        const wasAlreadyPaid = ['approved', 'paid'].includes(String(existing.status || '').toLowerCase());
-        const isApproving = ['approved', 'paid'].includes(finalStatus);
-
-        if (isApproving && !wasAlreadyPaid && existing.courier_id) {
-            const [{ data: earnRows }, { data: paidRows }] = await Promise.all([
-                supabase.from('courier_earnings').select('amount').eq('courier_id', existing.courier_id),
-                supabase
-                    .from('courier_withdrawal_requests')
-                    .select('amount')
-                    .eq('courier_id', existing.courier_id)
-                    .in('status', ['approved', 'paid']),
-            ]);
-            const totalEarned = (earnRows || []).reduce((s, r: any) => s + Number(r.amount || 0), 0);
-            const totalWithdrawn = (paidRows || []).reduce((s, r: any) => s + Number(r.amount || 0), 0);
-            const available = Math.max(0, totalEarned - totalWithdrawn);
-            const reqAmount = Number(existing.amount || 0);
-            if (available < reqAmount) {
-                return {
-                    success: false,
-                    message: `Insufficient courier balance (available: ₦${available.toLocaleString()}, requested: ₦${reqAmount.toLocaleString()})`,
-                    data: null,
-                };
-            }
-        }
-
-        const updates: Record<string, unknown> = {
-            status: finalStatus,
-            updated_at: new Date().toISOString(),
-        };
-        if (reason && reason.trim()) {
-            updates.rejection_reason = reason.trim();
-        }
-
-        let { data, error } = await supabase
-            .from('courier_withdrawal_requests')
-            .update(updates)
-            .eq('id', id)
-            .select('*')
-            .single();
-
-        if (error && (error as any).code === 'PGRST204') {
-            const retry = await supabase
-                .from('courier_withdrawal_requests')
-                .update({ status: finalStatus })
-                .eq('id', id)
-                .select('*')
-                .single();
-            data = retry.data;
-            error = retry.error;
-        }
-
-        if (error) {
-            return { success: false, message: error.message, data: null };
-        }
-
-        if (isApproving && !wasAlreadyPaid) {
-            await this.notifyCourierWithdrawalApproved(data).catch((err) => {
-                console.warn('[updateCourierWithdrawalStatus] Notification warning:', err?.message || err);
-            });
-        }
-
-        return {
-            success: true,
-            message: `Courier withdrawal request marked as ${finalStatus}`,
-            data,
-        };
+    async updateCourierWithdrawalStatus(
+        id: string,
+        status: string,
+        reason?: string | null,
+        actor?: AuditActor | null,
+    ) {
+        return this.decideWithdrawal('courier', id, status, reason, actor);
     }
 
     private async notifyCourierWithdrawalApproved(withdrawal: any): Promise<void> {
