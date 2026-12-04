@@ -76,7 +76,7 @@ describe('super admin read access (EOD)', () => {
     const team = await db.query(`SELECT user_id FROM public.team_members`);
     expect(team.rows.length).toBeGreaterThanOrEqual(3);
     const priorities = await db.query(`SELECT title FROM public.gm_priorities`);
-    expect(priorities.rows.map((r: { title: string }) => r.title)).toEqual(['Ship the pilot']);
+    expect(priorities.rows.map((r) => (r as { title: string }).title)).toEqual(['Ship the pilot']);
   });
 
   it('the Engineer (super admin) reads City Admin pulses too', async () => {
