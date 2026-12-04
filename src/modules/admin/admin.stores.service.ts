@@ -4,6 +4,15 @@ import { EmailService } from '../notifications/email.service';
 import { moduleToMerchantTypes, COMMERCIAL_MERCHANT_TYPES } from './moduleMerchantTypes';
 import { normalizeScope } from './admin.scope';
 import {
+    defaultServiceAreas,
+    geocodeAddress,
+    isValidTimezone,
+    normalizeCategories,
+    normalizeServiceAreas,
+    normalizeStateName,
+    parseFulfillmentMode,
+} from '../../common/utils/merchantLocation';
+import {
     type AuditActor,
     requireAuditReason,
     sanitizeForAudit,
@@ -53,6 +62,13 @@ interface CreateStoreInput {
     delivery_radius?: number | null;
     preparation_time?: string | null;
     delivery_fee?: number | null;
+    // Location and fulfilment, same shape as the vendor app
+    area?: string | null;
+    service_areas?: unknown;
+    categories?: unknown;
+    fulfillment_modes?: string | null;
+    secondary_phone?: string | null;
+    timezone?: string | null;
 }
 
 function isVerificationComplete(row: Record<string, any>): { ok: boolean; missing: string[] } {
@@ -155,8 +171,30 @@ export class AdminStoresService {
             userId = newUser.id as string;
         }
 
-        const lat = input.latitude != null ? Number(input.latitude) : null;
-        const lng = input.longitude != null ? Number(input.longitude) : null;
+        const state = normalizeStateName(input.state);
+        const city = (input.city || '').trim() || null;
+        const area = (input.area || '').trim() || null;
+
+        let lat = input.latitude != null ? Number(input.latitude) : null;
+        let lng = input.longitude != null ? Number(input.longitude) : null;
+        const warnings: string[] = [];
+        if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+            // No map pin: look the address up so dispatch still has coordinates.
+            const found = await geocodeAddress({ address: input.address, area, city, state });
+            if (found) {
+                lat = found.latitude;
+                lng = found.longitude;
+            } else {
+                lat = null;
+                lng = null;
+                warnings.push('The address could not be placed on the map. Pin the merchant before verifying it.');
+            }
+        }
+
+        const fulfillment =
+            parseFulfillmentMode(input.fulfillment_modes) ?? (input.is_pickup_only ? 'pickup' : 'delivery');
+        const timezone = isValidTimezone(input.timezone) ? String(input.timezone).trim() : 'Africa/Lagos';
+        const serviceAreas = normalizeServiceAreas(input.service_areas);
 
         const { data, error } = await supabase
             .from('merchants')
@@ -170,13 +208,21 @@ export class AdminStoresService {
                     status,
                     phone,
                     contact_email: email,
+                    secondary_phone: (input.secondary_phone || '').trim() || null,
                     address: input.address || null,
-                    city: input.city || null,
-                    state: input.state || null,
+                    city,
+                    state,
+                    area,
                     postal_code: input.postal_code || null,
                     country: input.country || null,
-                    latitude: Number.isFinite(lat as number) ? lat : null,
-                    longitude: Number.isFinite(lng as number) ? lng : null,
+                    service_areas: serviceAreas.length
+                        ? serviceAreas
+                        : defaultServiceAreas({ state, city, area, country: input.country }),
+                    categories: normalizeCategories(input.categories, type),
+                    fulfillment_modes: fulfillment,
+                    timezone,
+                    latitude: lat,
+                    longitude: lng,
                     logo_url: input.logo_url || null,
                     banner_url: input.banner_url || null,
                     description: input.description || null,
@@ -184,7 +230,7 @@ export class AdminStoresService {
                     closing_time: closingTime,
                     active_days: input.active_days ?? undefined,
                     off_days: input.off_days ?? undefined,
-                    is_pickup_only: input.is_pickup_only ?? undefined,
+                    is_pickup_only: fulfillment === 'pickup',
                     delivery_radius: input.delivery_radius ?? undefined,
                     preparation_time: input.preparation_time ?? undefined,
                     delivery_fee: input.delivery_fee ?? undefined,
@@ -212,7 +258,7 @@ export class AdminStoresService {
                 actor: audit.actor,
             });
         }
-        return { success: true, message: 'Merchant created', data };
+        return { success: true, message: 'Merchant created', data, warnings };
     }
 
     async listStores(filters: ListFilters) {
@@ -634,7 +680,7 @@ export class AdminStoresService {
             'name', 'type', 'status', 'first_name', 'last_name', 'phone', 'contact_email',
             'address', 'city', 'state', 'postal_code', 'country', 'description',
             'logo_url', 'banner_url', 'opening_time', 'closing_time',
-            'verification_rejection_reason',
+            'verification_rejection_reason', 'area', 'secondary_phone',
         ] as const;
         for (const key of stringFields) {
             if (updates[key] !== undefined) {
@@ -677,6 +723,22 @@ export class AdminStoresService {
                 patch.is_pickup_only = mode === 'pickup';
             }
         }
+        if (updates.state !== undefined) patch.state = normalizeStateName(updates.state);
+        if (updates.service_areas !== undefined) patch.service_areas = normalizeServiceAreas(updates.service_areas);
+        if (updates.categories !== undefined) {
+            const categories = normalizeCategories(updates.categories);
+            if (categories.length > 0) {
+                patch.categories = categories;
+                // `type` stays in step with the first category, like the vendor app.
+                if (updates.type === undefined) patch.type = categories[0];
+            }
+        }
+        if (updates.timezone !== undefined) {
+            if (!isValidTimezone(updates.timezone)) {
+                return { success: false, message: 'timezone must be a valid IANA zone, e.g. Africa/Lagos', data: null };
+            }
+            patch.timezone = String(updates.timezone).trim();
+        }
         if (updates.is_online !== undefined) patch.is_online = Boolean(updates.is_online);
         if (updates.active_days !== undefined) patch.active_days = updates.active_days;
         if (updates.off_days !== undefined) patch.off_days = updates.off_days;
@@ -694,6 +756,25 @@ export class AdminStoresService {
 
         if (Object.keys(patch).length === 0) {
             return { success: false, message: 'No fields to update', data: null };
+        }
+
+        const warnings: string[] = [];
+        const nextLat = patch.latitude !== undefined ? patch.latitude : existing.latitude;
+        const nextLng = patch.longitude !== undefined ? patch.longitude : existing.longitude;
+        if (nextLat == null || nextLng == null) {
+            // Still no pin after this edit: look the address up instead of leaving the merchant unreachable.
+            const found = await geocodeAddress({
+                address: (patch.address as string | null | undefined) ?? existing.address,
+                area: (patch.area as string | null | undefined) ?? existing.area,
+                city: (patch.city as string | null | undefined) ?? existing.city,
+                state: (patch.state as string | null | undefined) ?? existing.state,
+            });
+            if (found) {
+                patch.latitude = found.latitude;
+                patch.longitude = found.longitude;
+            } else {
+                warnings.push('The address could not be placed on the map. Pin the merchant before verifying it.');
+            }
         }
 
         patch.updated_at = new Date().toISOString();
@@ -721,7 +802,7 @@ export class AdminStoresService {
             actor: audit.actor,
         });
 
-        return { success: true, message: 'Merchant updated', data };
+        return { success: true, message: 'Merchant updated', data, warnings };
     }
 
     async deleteStore(id: string, audit: { actor: AuditActor; reason: string }) {

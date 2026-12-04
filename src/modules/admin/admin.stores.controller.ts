@@ -111,6 +111,12 @@ export class AdminStoresController {
                 delivery_radius: body.delivery_radius,
                 preparation_time: body.preparation_time,
                 delivery_fee: body.delivery_fee,
+                area: body.area,
+                service_areas: body.service_areas,
+                categories: body.categories,
+                fulfillment_modes: body.fulfillment_modes,
+                secondary_phone: body.secondary_phone,
+                timezone: body.timezone,
             },
             { actor: audit.actor, reason: audit.reason },
         );
