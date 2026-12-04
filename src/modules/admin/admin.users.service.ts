@@ -839,7 +839,7 @@ export class AdminUsersService {
         if (!user.email) return { success: false, message: 'Employee has no email on file', data: null };
 
         const auth = new AuthService();
-        const result = await auth.requestAdminPasswordReset(user.email);
+        const result = await auth.requestAdminPasswordReset(user.email, { reportDelivery: true });
         return {
             success: result.success,
             message: result.success
