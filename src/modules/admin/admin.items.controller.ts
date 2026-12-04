@@ -34,9 +34,11 @@ export class AdminItemsController {
         return res.status(result.success ? 201 : 400).json(result);
     }
 
-    async bulkCreateItems(req: Request, res: Response) {
+    async bulkCreateItems(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
         const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-        const result = await service.bulkCreateItems(rows);
+        const result = await service.bulkCreateItems(rows, { actor: audit.actor, reason: audit.reason });
         return res.status(result.success ? 200 : 400).json(result);
     }
 
