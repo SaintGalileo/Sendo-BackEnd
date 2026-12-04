@@ -18,6 +18,7 @@ import { AdminCampaignsController } from './admin.campaigns.controller';
 import { AdminAdvertisementsController } from './admin.advertisements.controller';
 import { AdminFlashSalesController } from './admin.flash-sales.controller';
 import { AdminBannersController } from './admin.banners.controller';
+import { AdminReviewsController } from './admin.reviews.controller';
 import { AdminNotificationsController } from './admin.notifications.controller';
 import { AdminMessagesController } from './admin.messages.controller';
 import { AdminRefundsController } from './admin.refunds.controller';
@@ -53,6 +54,7 @@ const campaignsCtrl = new AdminCampaignsController();
 const advertisementsCtrl = new AdminAdvertisementsController();
 const flashSalesCtrl = new AdminFlashSalesController();
 const bannersCtrl = new AdminBannersController();
+const reviewsCtrl = new AdminReviewsController();
 const notificationsCtrl = new AdminNotificationsController();
 const messagesCtrl = new AdminMessagesController();
 const refundsCtrl = new AdminRefundsController();
@@ -185,6 +187,7 @@ router.get('/transactions/:type/withdraw-requests', transactionsCtrl.getWithdraw
 
 // ── Coupons ──
 router.get('/coupons', couponsCtrl.listCoupons);
+router.get('/coupons/:id', couponsCtrl.getCoupon);
 router.post('/coupons', couponsCtrl.createCoupon);
 router.put('/coupons/:id', couponsCtrl.updateCoupon);
 router.delete('/coupons/:id', couponsCtrl.deleteCoupon);
@@ -246,6 +249,8 @@ router.delete('/flash-sales/:id', flashSalesCtrl.delete);
 
 // ── Banners ──
 router.get('/banners', bannersCtrl.list);
+router.get('/reviews', reviewsCtrl.list);
+router.get('/banners/:id', bannersCtrl.get);
 router.post('/banners', bannersCtrl.create);
 router.put('/banners/:id', bannersCtrl.update);
 router.delete('/banners/:id', bannersCtrl.delete);

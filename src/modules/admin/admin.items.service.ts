@@ -7,6 +7,18 @@ import {
     writeAuditLog,
 } from './admin.audit';
 
+const MAX_BULK_IMPORT_ROWS = 500;
+
+/** Accepts an array, or a "url1|url2" / "url1, url2" string from a CSV cell. */
+function normalizeImageList(value: unknown): string[] {
+    const list = Array.isArray(value)
+        ? value
+        : typeof value === 'string'
+            ? value.split(/[|,\n]/)
+            : [];
+    return list.map((v) => String(v).trim()).filter(Boolean).slice(0, 8);
+}
+
 export interface ItemFilters {
     search?: string;
     store_id?: string;
@@ -139,9 +151,7 @@ export class AdminItemsService {
         const catCheck = await this.assertCategoryBelongsToMerchant(categoryId, merchantId);
         if (!catCheck.ok) return { success: false, message: catCheck.message };
 
-        const images = Array.isArray(itemData.images)
-            ? itemData.images.map(String).filter(Boolean)
-            : [];
+        const images = normalizeImageList(itemData.images);
         const imageUrl =
             itemData.image_url || (images.length > 0 ? images[0] : null);
 
@@ -221,9 +231,7 @@ export class AdminItemsService {
         }
         if (updates.track_stock !== undefined) patch.track_stock = Boolean(updates.track_stock);
         if (updates.images !== undefined) {
-            const images = Array.isArray(updates.images)
-                ? updates.images.map(String).filter(Boolean)
-                : [];
+            const images = normalizeImageList(updates.images);
             patch.images = images;
             if (updates.image_url === undefined) {
                 patch.image_url = images[0] || null;
@@ -300,16 +308,41 @@ export class AdminItemsService {
         return { success: true, message: 'Item deleted' };
     }
 
-    async bulkCreateItems(rows: Record<string, unknown>[]) {
+    async bulkCreateItems(rows: Record<string, unknown>[], audit?: { actor: AuditActor; reason: string }) {
         if (!Array.isArray(rows) || rows.length === 0) {
             return { success: false, message: 'rows array is required', data: null };
         }
+        if (rows.length > MAX_BULK_IMPORT_ROWS) {
+            return {
+                success: false,
+                message: `Import at most ${MAX_BULK_IMPORT_ROWS} items at a time (this file has ${rows.length})`,
+                data: null,
+            };
+        }
+        const reason = audit ? requireAuditReason(audit.reason) : null;
+        if (audit && !reason) {
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
+        }
         const errors: Array<{ row: number; message: string }> = [];
+        const createdIds: string[] = [];
         let succeeded = 0;
         for (let i = 0; i < rows.length; i++) {
             const result = await this.createItem(rows[i]);
-            if (result.success) succeeded += 1;
-            else errors.push({ row: i + 1, message: result.message || 'Failed to create item' });
+            if (result.success) {
+                succeeded += 1;
+                if (result.data?.id) createdIds.push(String(result.data.id));
+            } else errors.push({ row: i + 1, message: result.message || 'Failed to create item' });
+        }
+        if (audit?.actor && reason) {
+            await writeAuditLog({
+                action: 'create',
+                entityType: 'product_import',
+                entityId: `import-${Date.now()}`,
+                entityLabel: `Bulk import: ${succeeded} of ${rows.length} items`,
+                reason,
+                after: { total: rows.length, succeeded, failed: rows.length - succeeded, product_ids: createdIds },
+                actor: audit.actor,
+            });
         }
         return {
             success: true,
