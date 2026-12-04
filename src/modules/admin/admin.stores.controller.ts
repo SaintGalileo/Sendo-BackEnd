@@ -28,6 +28,12 @@ export class AdminStoresController {
         return res.json(result);
     }
 
+    async getStoreFinance(req: Request, res: Response) {
+        const result = await service.getStoreFinance(req.params.id as string);
+        if (!result.success) return res.status(result.message === 'Store not found' ? 404 : 500).json(result);
+        return res.json(result);
+    }
+
     async updateStoreStatus(req: AuthRequest, res: Response) {
         const { status, reason, rejection_reason, force } = req.body || {};
         if (!status) return res.status(400).json({ success: false, message: 'Status is required' });
