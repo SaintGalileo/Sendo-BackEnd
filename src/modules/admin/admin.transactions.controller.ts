@@ -1,7 +1,14 @@
 import { Request, Response } from 'express';
 import { AdminTransactionsService } from './admin.transactions.service';
+import { AuthRequest } from '../../common/middleware/auth.middleware';
+import { actorFromRequest } from './admin.audit';
 
 const service = new AdminTransactionsService();
+
+function withdrawalHttpStatus(result: { success: boolean; statusCode?: unknown }): number {
+    if (result.success) return 200;
+    return typeof result.statusCode === 'number' ? result.statusCode : 400;
+}
 
 function dateRangeFromQuery(query: Request['query']) {
     const from = (query.from || query.dateFrom) as string | undefined;
@@ -63,8 +70,13 @@ export class AdminTransactionsController {
         if (!status) {
             return res.status(400).json({ success: false, message: 'Status is required' });
         }
-        const result = await service.updateStoreWithdrawalStatus(id, status, reason);
-        return res.status(result.success ? 200 : 400).json(result);
+        const result = await service.updateStoreWithdrawalStatus(
+            id,
+            status,
+            reason,
+            actorFromRequest((req as AuthRequest).user),
+        );
+        return res.status(withdrawalHttpStatus(result)).json(result);
     }
 
     async getCourierWithdrawals(req: Request, res: Response) {
@@ -85,8 +97,13 @@ export class AdminTransactionsController {
         if (!status) {
             return res.status(400).json({ success: false, message: 'Status is required' });
         }
-        const result = await service.updateCourierWithdrawalStatus(id, status, reason);
-        return res.status(result.success ? 200 : 400).json(result);
+        const result = await service.updateCourierWithdrawalStatus(
+            id,
+            status,
+            reason,
+            actorFromRequest((req as AuthRequest).user),
+        );
+        return res.status(withdrawalHttpStatus(result)).json(result);
     }
 
     async getStoreDisbursements(req: Request, res: Response) {
