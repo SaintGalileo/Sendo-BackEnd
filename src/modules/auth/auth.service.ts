@@ -752,13 +752,23 @@ export class AuthService {
             return { success: false, message: 'Could not start sign-in verification. Please try again.' };
         }
 
-        const sent = await emailService.sendEmail(user.email, 'Sendo Admin Sign-in Code', `
+        const sent = await emailService.sendEmail(
+            user.email,
+            'Sendo Admin Sign-in Code',
+            `
             <p>Your Sendo admin sign-in code is:</p>
             <h1 style="color: #D32F2F; font-size: 32px; letter-spacing: 5px; margin: 20px 0;">${code}</h1>
             <p>This code expires in 10 minutes. If you did not try to sign in, change your password and ignore this email.</p>
-        `);
+        `,
+            { via: 'resend' },
+        );
         if (!sent?.success) {
-            return { success: false, message: 'Could not send the sign-in code. Please try again.' };
+            // Log the provider's reason so it can be found in Render logs; keep the reply generic.
+            console.error('[ADMIN MFA] Sign-in code email failed:', sent?.message);
+            return {
+                success: false,
+                message: 'Could not send the sign-in code. Check the admin email settings, then try again.',
+            };
         }
 
         return {
