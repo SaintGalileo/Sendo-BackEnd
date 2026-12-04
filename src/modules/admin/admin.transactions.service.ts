@@ -5,6 +5,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { EmailService } from '../notifications/email.service';
 import { decideApproval, isComplete } from '../../common/utils/twoPersonApproval';
 import { type AuditActor, writeAuditLog } from './admin.audit';
+import { bankChangeService } from './bankChange.service';
 import { recordLedgerEntry } from './ledger.service';
 
 interface PaginationFilters {
@@ -437,6 +438,15 @@ export class AdminTransactionsService {
             if (error) return fail(error.message);
             await audit('Marked paid', { status: 'paid' }, 'Withdrawal marked as paid');
             return { success: true, message: `${label} marked as paid`, data };
+        }
+
+        // Hold approvals while the payee's bank details are being changed, so money cannot be sent to an account
+        // that is in review or still cooling off.
+        const ownerId = kind === 'store' ? existing.merchant_id : existing.courier_id;
+        if (ownerId && (await bankChangeService.hasOpenChange(kind === 'store' ? 'merchant' : 'courier', ownerId))) {
+            return fail('This payee has a bank account change in review. Resolve it in Bank Changes before approving a payout.', {
+                statusCode: 409,
+            });
         }
 
         const decision = decideApproval(existing, actor.id);

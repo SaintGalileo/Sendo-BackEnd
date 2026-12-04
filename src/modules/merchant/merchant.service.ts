@@ -4,6 +4,7 @@ import { supabase } from '../../config/supabase';
 import { SocketService } from '../notifications/socket.service';
 import { EmailService } from '../notifications/email.service';
 import { MerchantEarningsService } from './earnings.service';
+import { bankChangeService } from '../admin/bankChange.service';
 import { OrderStatus } from '../../common/constants/orderStatus';
 import type { MerchantType } from '../admin/moduleMerchantTypes';
 
@@ -626,54 +627,35 @@ export class MerchantOnboardingService {
     }
 
     // --- Payout Account Settings ---
-    async savePayoutAccount(merchantId: string, details: { accountNumber: string; bankCode: string; bankName: string; accountName: string }) {
-        const updatePayload: any = {
-            account_number: details.accountNumber,
-            bank_code: details.bankCode,
-            bank_name: details.bankName,
-            account_name: details.accountName,
+    async savePayoutAccount(
+        merchantId: string,
+        details: { accountNumber: string; bankCode: string; bankName: string; accountName: string },
+        requestedBy: string | null = null,
+    ) {
+        const { data: row, error: rowError } = await supabase.from('merchants').select('*').eq('id', merchantId).maybeSingle();
+        if (rowError || !row) throw new Error(rowError?.message || 'Merchant store not found');
+
+        const current = {
+            bank_name: row.bank_name ?? row.payout_account?.bank_name ?? null,
+            bank_code: row.bank_code ?? row.payout_account?.bank_code ?? null,
+            account_number: row.account_number ?? row.payout_account?.account_number ?? null,
+            account_name: row.account_name ?? row.payout_account?.account_name ?? null,
         };
 
-        const { data, error } = await supabase
-            .from('merchants')
-            .update(updatePayload)
-            .eq('id', merchantId)
-            .select()
-            .single();
+        // The first account is set straight away. Changing an existing one goes through review and a
+        // cooling-off period; until then payouts keep using the current account.
+        const outcome = await bankChangeService.submitPayoutAccount({
+            ownerType: 'merchant',
+            ownerId: merchantId,
+            ownerLabel: row.name || 'Merchant',
+            requestedBy,
+            current,
+            next: details,
+        });
 
-        if (error) {
-            console.error('[savePayoutAccount] Supabase update error:', error.message);
-
-            // Attempt fallback update to metadata or payout_account JSON column if table lacks individual columns
-            try {
-                const { data: fallbackData, error: fallbackError } = await supabase
-                    .from('merchants')
-                    .update({
-                        payout_account: updatePayload,
-                    })
-                    .eq('id', merchantId)
-                    .select()
-                    .single();
-
-                if (!fallbackError && fallbackData) {
-                    return {
-                        ...fallbackData,
-                        account_number: details.accountNumber,
-                        bank_code: details.bankCode,
-                        bank_name: details.bankName,
-                        account_name: details.accountName,
-                    };
-                }
-            } catch (fbErr: any) {
-                console.warn('[savePayoutAccount] Fallback error:', fbErr.message);
-            }
-
-            throw new Error(error.message);
-        }
-
-        return data;
+        const { data: fresh } = await supabase.from('merchants').select('*').eq('id', merchantId).single();
+        return { ...(fresh || row), pending_bank_change: outcome.pending, bank_change_id: outcome.requestId ?? null };
     }
-
     // --- Verification (KYC) ---
     async submitVerification(merchantId: string, userId: string, payload: any) {
         const verificationPayload = {

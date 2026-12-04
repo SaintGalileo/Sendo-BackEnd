@@ -25,6 +25,7 @@ type CachedOrderPricing = {
 };
 
 import { MAX_ACTIVE_COURIER_ORDERS } from '../../common/constants/dispatch';
+import { bankChangeService } from '../admin/bankChange.service';
 export { MAX_ACTIVE_COURIER_ORDERS };
 
 const acceptedOrderPayoutCache = new Map<string, CachedOrderPricing>();
@@ -805,30 +806,28 @@ export class CourierService {
         details: { accountNumber: string; bankCode: string; bankName: string; accountName: string }
     ) {
         const profile = await this.getProfile(userId);
-        const updatePayload = {
-            account_number: details.accountNumber,
-            bank_code: details.bankCode,
-            bank_name: details.bankName,
-            account_name: details.accountName,
-            payout_account: {
-                account_number: details.accountNumber,
-                bank_code: details.bankCode,
-                bank_name: details.bankName,
-                account_name: details.accountName,
-            },
+        const current = {
+            bank_name: profile?.bank_name ?? profile?.payout_account?.bank_name ?? null,
+            bank_code: profile?.bank_code ?? profile?.payout_account?.bank_code ?? null,
+            account_number: profile?.account_number ?? profile?.payout_account?.account_number ?? null,
+            account_name: profile?.account_name ?? profile?.payout_account?.account_name ?? null,
         };
 
-        const { data, error } = await supabase
-            .from('couriers')
-            .update(updatePayload)
-            .eq('id', profile.id)
-            .select()
-            .single();
+        // The first account is set straight away. Changing an existing one goes through review and a
+        // cooling-off period; until then payouts keep using the current account.
+        const outcome = await bankChangeService.submitPayoutAccount({
+            ownerType: 'courier',
+            ownerId: profile.id,
+            ownerLabel: [profile?.first_name, profile?.last_name].filter(Boolean).join(' ') || 'Courier',
+            requestedBy: userId,
+            current,
+            next: details,
+        });
 
+        const { data: fresh, error } = await supabase.from('couriers').select('*').eq('id', profile.id).single();
         if (error) throw new Error(error.message);
-        return data;
+        return { ...fresh, pending_bank_change: outcome.pending, bank_change_id: outcome.requestId ?? null };
     }
-
     async initiateWithdrawal(userId: string, amount: number) {
         const profile = await this.getProfile(userId);
         const accountNumber = profile?.account_number || profile?.payout_account?.account_number;

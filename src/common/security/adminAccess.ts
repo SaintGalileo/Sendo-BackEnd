@@ -249,6 +249,7 @@ type GateRule = { test: RegExp; read?: Permission[]; write?: Permission[] };
 const GATE_RULES: GateRule[] = [
     { test: /^\/transactions(\/|$)/, read: ['finance.view'], write: ['finance.approve'] },
     { test: /^\/refunds(\/|$)/, write: ['finance.approve'] },
+    { test: /^\/bank-changes(\/|$)/, write: ['verification.manage'] },
     { test: /^\/stores\/[^/]+\/status$/, write: ['verification.manage'] },
     { test: /^\/stores(\/|$)/, write: ['stores.manage'] },
     { test: /^\/store-employees(\/|$)/, write: ['stores.manage', 'operations.manage'] },

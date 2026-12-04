@@ -256,7 +256,15 @@ export class CourierController {
                 bankName: bankName.toString().trim(),
                 accountName: accountName.toString().trim(),
             });
-            return sendResponse(res, 200, true, 'Payout account saved successfully', updated);
+            return sendResponse(
+                res,
+                200,
+                true,
+                (updated as any)?.pending_bank_change
+                    ? 'Your bank change was submitted for review. Your current account stays in use until it is approved.'
+                    : 'Payout account saved successfully',
+                updated,
+            );
         } catch (error: any) {
             return sendResponse(res, 400, false, error.message);
         }
