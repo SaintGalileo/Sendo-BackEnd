@@ -2,12 +2,15 @@ import { Request, Response } from 'express';
 import { AdminRentalService } from './admin.rental.service';
 import { AuthRequest } from '../../common/middleware/auth.middleware';
 import { requireCudAudit } from './admin.audit';
+import { parseRentalReportQuery } from './admin.rental.reports';
 
 const service = new AdminRentalService();
 
 export class AdminRentalController {
-    async getDashboard(_req: Request, res: Response) {
-        const result = await service.getDashboard();
+    async getDashboard(req: Request, res: Response) {
+        const zone = (req.query.zone || req.query.zone_id) as string | undefined;
+        const range = (req.query.range || req.query.period) as string | undefined;
+        const result = await service.getDashboard({ zone, range });
         return res.status(result.success ? 200 : 500).json(result);
     }
 
@@ -95,8 +98,8 @@ export class AdminRentalController {
     }
 
     async listTrips(req: Request, res: Response) {
-        const status = req.query.status as string | undefined;
-        const result = await service.listTrips(status);
+        const query = parseRentalReportQuery(req.query as Record<string, unknown>);
+        const result = await service.listTrips(query);
         return res.status(result.success ? 200 : 500).json(result);
     }
 }

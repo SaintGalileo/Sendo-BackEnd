@@ -32,14 +32,49 @@ function addDaysToDate(date: string, days: number): string {
     return d.toISOString().slice(0, 10);
 }
 
-/** ISO string for the start of the current Lagos day, week window, month or year. */
-export function lagosPeriodStartIso(period: 'day' | 'last_7_days' | 'month' | 'year', now: Date = new Date()): string {
+/** ISO string for the start of the current Lagos day, week window, 30-day window, month or year. */
+export function lagosPeriodStartIso(
+    period: 'day' | 'last_7_days' | 'last_30_days' | 'month' | 'year',
+    now: Date = new Date(),
+): string {
     const today = lagosDateKey(now) as string;
     let date = today;
     if (period === 'last_7_days') date = addDaysToDate(today, -6);
+    else if (period === 'last_30_days') date = addDaysToDate(today, -29);
     else if (period === 'month') date = `${today.slice(0, 7)}-01`;
     else if (period === 'year') date = `${today.slice(0, 4)}-01-01`;
     return startOfLagosDate(date).toISOString();
+}
+
+/**
+ * Convert optional YYYY-MM-DD or ISO date bounds into UTC ISO instants aligned to Africa/Lagos.
+ * Date-only `from` starts at 00:00:00+01:00; date-only `to` ends at 23:59:59.999+01:00.
+ */
+export function lagosDateRangeBounds(
+    from?: string | null,
+    to?: string | null,
+): { fromIso?: string; toIso?: string } {
+    const out: { fromIso?: string; toIso?: string } = {};
+    const f = (from || '').trim();
+    const t = (to || '').trim();
+    if (f) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(f)) {
+            out.fromIso = startOfLagosDate(f).toISOString();
+        } else {
+            const d = new Date(f);
+            if (!Number.isNaN(d.getTime())) out.fromIso = d.toISOString();
+        }
+    }
+    if (t) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
+            const nextStart = startOfLagosDate(addDaysToDate(t, 1));
+            out.toIso = new Date(nextStart.getTime() - 1).toISOString();
+        } else {
+            const d = new Date(t);
+            if (!Number.isNaN(d.getTime())) out.toIso = d.toISOString();
+        }
+    }
+    return out;
 }
 
 /** A timezone name if the runtime knows it, otherwise Lagos. */

@@ -3,14 +3,24 @@ import { AdminFinanceService } from './admin.finance.service';
 import { AuthRequest } from '../../common/middleware/auth.middleware';
 import { requireCudAudit } from './admin.audit';
 
+import { parseReportFilters } from './admin.reports.helpers';
+
 const service = new AdminFinanceService();
 
 const toNum = (v: unknown) => (v ? Number(v) : undefined);
 
 export class AdminFinanceController {
     async merchantWallets(req: Request, res: Response) {
-        const { page, limit, search } = req.query;
-        const result = await service.getMerchantWallets({ page: toNum(page), limit: toNum(limit), search: search as string });
+        const filters = parseReportFilters(req.query as Record<string, unknown>);
+        const result = await service.getMerchantWallets({
+            page: filters.page,
+            limit: filters.limit,
+            search: filters.search,
+            zone: filters.zone,
+            city: filters.city,
+            state: filters.state,
+            module: filters.module,
+        });
         return res.status(result.success ? 200 : 500).json(result);
     }
 
@@ -26,10 +36,16 @@ export class AdminFinanceController {
     }
 
     async commissionReport(req: Request, res: Response) {
-        const { from, to, dateFrom, dateTo } = req.query;
+        const filters = parseReportFilters(req.query as Record<string, unknown>);
         const result = await service.getCommissionReport({
-            from: (from || dateFrom) as string | undefined,
-            to: (to || dateTo) as string | undefined,
+            from: filters.from,
+            to: filters.to,
+            zone: filters.zone,
+            city: filters.city,
+            state: filters.state,
+            module: filters.module,
+            merchant_id: filters.merchant_id,
+            payment_method: filters.payment_method,
         });
         return res.status(result.success ? 200 : 500).json(result);
     }

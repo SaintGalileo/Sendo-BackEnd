@@ -10,10 +10,11 @@ const DEFAULT_BUSINESS_SETTINGS = {
 
 const DEFAULT_APP_SETTINGS = {
     business_name: 'Sendo',
+    support_email: '',
     timezone: 'Africa/Lagos',
     currency: 'NGN',
     distance_unit: 'KM',
-    order_auto_cancel_mins: 30,
+    order_auto_cancel_mins: 3,
 };
 
 const DEFAULT_LOGIN_SETTINGS = {
@@ -54,6 +55,10 @@ const DEFAULT_SEO = {
 const DEFAULT_SOCIAL = {
     facebook: '',
     twitter: '',
+    instagram: '',
+    tiktok: '',
+    youtube: '',
+    website: '',
 };
 
 const DEFAULT_PAYMENT_GATEWAYS = {
@@ -554,6 +559,11 @@ export class AdminSettingsService {
     }
 
     async updateCmsPage(pageKey: string, body: Record<string, any>) {
+        // Only the pages the admin edits (and the public API serves) can be written.
+        const editable = ['privacy-policy', 'terms-and-conditions', 'about-us', 'refund', 'cancelation', 'shipping-policy', 'social'];
+        if (!editable.includes(pageKey)) {
+            return { success: false, message: 'Unknown page', data: null };
+        }
         const key = `cms.${pageKey}`;
         return this.putKv(key, body ?? {});
     }
