@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { LAGOS_TIMEZONE, lagosDateKey } from '../../common/utils/lagosTime';
 import { MerchantEarningsService } from '../merchant/earnings.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { EmailService } from '../notifications/email.service';
@@ -480,6 +481,7 @@ export class AdminTransactionsService {
             const dateStr = new Date().toLocaleDateString('en-NG', {
                 year: 'numeric',
                 month: 'short',
+                timeZone: LAGOS_TIMEZONE,
                 day: 'numeric',
             });
             await emailService.sendEmail(
@@ -675,6 +677,7 @@ export class AdminTransactionsService {
                 const dateStr = new Date().toLocaleDateString('en-NG', {
                     year: 'numeric',
                     month: 'short',
+                timeZone: LAGOS_TIMEZONE,
                     day: 'numeric',
                 });
                 await emailService.sendEmail(
@@ -877,7 +880,8 @@ export class AdminTransactionsService {
 
         for (const order of data || []) {
             const row = order as Record<string, unknown>;
-            const day = String(row.created_at || '').slice(0, 10) || 'unknown';
+            // Group by the Lagos calendar day, not the UTC day, so late-evening orders land on the right date.
+            const day = lagosDateKey(row.created_at as string) || 'unknown';
             const m = row.merchant as { type?: string } | null;
             const moduleLabel = merchantTypeLabel(m?.type);
             if (!dayMap[day]) {

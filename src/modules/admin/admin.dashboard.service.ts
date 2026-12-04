@@ -1,5 +1,6 @@
 import { supabase } from '../../config/supabase';
 import { merchantIdsForScope, type ScopeFilters } from './admin.scope';
+import { lagosDateKey, lagosPeriodStartIso } from '../../common/utils/lagosTime';
 
 const STATUSES = [
     'pending',
@@ -16,14 +17,11 @@ export type DashboardRange = 'this_year' | 'this_month' | 'this_week';
 
 /** Inclusive start of the selected period (ISO), or undefined for all-time. */
 export function dashboardRangeFrom(range?: string | null): string | undefined {
-    const now = new Date();
-    const start = new Date(now);
-    if (range === 'this_week') start.setDate(now.getDate() - 6);
-    else if (range === 'this_month') start.setDate(1);
-    else if (range === 'this_year' || !range) start.setMonth(0, 1);
-    else return undefined;
-    start.setHours(0, 0, 0, 0);
-    return start.toISOString();
+    // Periods begin at midnight in Lagos, not at midnight on the server (UTC).
+    if (range === 'this_week') return lagosPeriodStartIso('last_7_days');
+    if (range === 'this_month') return lagosPeriodStartIso('month');
+    if (range === 'this_year' || !range) return lagosPeriodStartIso('year');
+    return undefined;
 }
 
 function applyCreatedAtFrom(query: any, from?: string): any {
@@ -546,7 +544,7 @@ export class AdminDashboardService {
 
         const dayMap: Record<string, number> = {};
         for (const row of salesRows) {
-            const day = row.created_at?.slice(0, 10);
+            const day = lagosDateKey(row.created_at);
             if (!day) continue;
             dayMap[day] = (dayMap[day] || 0) + orderAmount(row);
         }
