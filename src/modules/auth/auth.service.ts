@@ -1026,7 +1026,15 @@ export class AuthService {
         return { success: true, message: 'Password updated' };
     }
 
-    async requestAdminPasswordReset(email: string): Promise<{ success: boolean; message: string }> {
+    /**
+     * Emails an admin a password reset link. The public forgot-password route keeps the reply generic so it
+     * cannot be used to find out which emails exist. A signed-in super admin triggering a reset for an employee
+     * passes `reportDelivery` so a failed send is shown instead of silently ignored.
+     */
+    async requestAdminPasswordReset(
+        email: string,
+        options?: { reportDelivery?: boolean },
+    ): Promise<{ success: boolean; message: string }> {
         const normalized = (email || '').trim().toLowerCase();
         if (!normalized) return { success: false, message: 'Email is required' };
 
@@ -1042,16 +1050,27 @@ export class AuthService {
             return { success: true, message: 'If that email exists, reset instructions were sent' };
         }
 
-        const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+        // Unpredictable token. Only its hash is stored, so a database read cannot be used to reset a password.
+        const token = randomBytes(32).toString('hex');
         const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
-        await supabase.from('otps').insert([
+
+        // Retire any reset links that were issued earlier and never used.
+        await supabase.from('otps').update({ is_verified: true }).eq('email', normalized).eq('is_verified', false);
+
+        const { error: tokenError } = await supabase.from('otps').insert([
             {
                 email: normalized,
-                otp_code: token,
+                otp_code: hashSecret(token),
                 expires_at: expiresAt.toISOString(),
                 is_verified: false,
             },
         ]);
+        if (tokenError) {
+            console.error('[ADMIN RESET] Could not store reset token:', tokenError.message);
+            return options?.reportDelivery
+                ? { success: false, message: 'Could not start the password reset. Please try again.' }
+                : { success: true, message: 'If that email exists, reset instructions were sent' };
+        }
 
         const adminAppUrl = process.env.ADMIN_APP_URL || process.env.FRONTEND_URL || 'http://localhost:3000';
         const link = `${adminAppUrl.replace(/\/$/, '')}/reset-password?token=${encodeURIComponent(token)}&email=${encodeURIComponent(normalized)}`;
@@ -1079,7 +1098,17 @@ export class AuthService {
             .replace(/\{\{expiry_minutes\}\}/g, '30')
             .replace(/\n/g, '<br/>');
 
-        await emailService.sendEmail(normalized, subject, html);
+        // via: 'resend' keeps the link out of Termii, which would send its own code instead of this link.
+        const sent = await emailService.sendEmail(normalized, subject, html, { via: 'resend' });
+        if (!sent?.success) {
+            console.error('[ADMIN RESET] Reset email failed:', sent?.message);
+            if (options?.reportDelivery) {
+                return {
+                    success: false,
+                    message: 'Could not send the reset email. Check the admin email settings, then try again.',
+                };
+            }
+        }
         return { success: true, message: 'If that email exists, reset instructions were sent' };
     }
 
@@ -1098,7 +1127,7 @@ export class AuthService {
             .from('otps')
             .select('*')
             .eq('email', normalized)
-            .eq('otp_code', token)
+            .eq('otp_code', hashSecret(String(token)))
             .eq('is_verified', false)
             .order('created_at', { ascending: false })
             .limit(1)
@@ -1125,6 +1154,17 @@ export class AuthService {
         if (updateError) return { success: false, message: updateError.message };
 
         await supabase.from('otps').update({ is_verified: true }).eq('id', otp.id);
+
+        // A reset means the old password may have been compromised, so trusted devices must prove themselves again.
+        const { error: revokeError } = await supabase
+            .from('admin_trusted_devices')
+            .update({ revoked_at: new Date().toISOString() })
+            .eq('user_id', user.id)
+            .is('revoked_at', null);
+        if (revokeError) {
+            console.error('[ADMIN RESET] Could not revoke trusted devices:', revokeError.message);
+        }
+
         return { success: true, message: 'Password has been reset. You can sign in now.' };
     }
 
