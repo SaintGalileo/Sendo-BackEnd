@@ -144,13 +144,29 @@ export class AuthController {
     }
 
     async adminLogin(req: Request, res: Response) {
-        const { email, password } = req.body || {};
+        const { email, password, deviceToken } = req.body || {};
 
         if (!email || !password) {
             return res.status(400).json({ success: false, message: 'Email and password are required' });
         }
 
-        const result = await authService.adminLogin(email, password, clientMetaFromRequest(req));
+        const result = await authService.adminLogin(
+            email,
+            password,
+            clientMetaFromRequest(req),
+            typeof deviceToken === 'string' ? deviceToken : undefined,
+        );
+        return res.status(result.success ? 200 : 401).json(result);
+    }
+
+    async adminVerifyDevice(req: Request, res: Response) {
+        const { challengeId, code, trustDevice } = req.body || {};
+        const result = await authService.verifyAdminDevice(
+            typeof challengeId === 'string' ? challengeId : '',
+            typeof code === 'string' || typeof code === 'number' ? String(code) : '',
+            trustDevice === true,
+            clientMetaFromRequest(req),
+        );
         return res.status(result.success ? 200 : 401).json(result);
     }
 

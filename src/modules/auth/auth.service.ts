@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { supabase } from '../../config/supabase';
 import { EmailService } from '../notifications/email.service';
 import axios from 'axios';
@@ -17,6 +17,17 @@ const TERMII_SENDER_ID = process.env.TERMII_SENDER_ID || 'Sendo';
 import { JWT_SECRET } from '../../config/jwt';
 
 const emailService = new EmailService();
+
+// Admin new-device verification. Codes and trusted-device tokens are stored hashed only.
+const ADMIN_CODE_TTL_MS = 10 * 60 * 1000;
+const ADMIN_CODE_MAX_ATTEMPTS = 5;
+const TRUSTED_DEVICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+const hashSecret = (value: string): string => createHash('sha256').update(value).digest('hex');
+// Salted with the challenge id so a leaked table doesn't reveal a usable 6-digit code.
+const hashAdminCode = (challengeId: string, code: string): string => hashSecret(`${challengeId}:${code}`);
+const safeHexEqual = (a: string, b: string): boolean =>
+    a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 export class AuthService {
     private readonly allowedMerchantTypes = COMMERCIAL_MERCHANT_TYPES;
@@ -615,7 +626,8 @@ export class AuthService {
         email: string,
         password: string,
         meta?: ClientRequestMeta,
-    ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
+        deviceToken?: string,
+    ): Promise<{ success: boolean; message: string; data?: any; token?: string; mfaRequired?: boolean; challengeId?: string }> {
         const { data: user, error } = await supabase
             .from('users')
             .select('*')
@@ -636,6 +648,18 @@ export class AuthService {
             return { success: false, message: 'Invalid email or password' };
         }
 
+        // New device: prove email ownership before issuing a session. Trusted devices skip this step.
+        if (!(await this.isTrustedAdminDevice(user.id, deviceToken))) {
+            return this.startAdminDeviceChallenge(user, meta);
+        }
+
+        return this.issueAdminSession(user, meta);
+    }
+
+    private async issueAdminSession(
+        user: any,
+        meta?: ClientRequestMeta,
+    ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const isSuperAdmin = Boolean(user.is_super_admin);
         const roles = ['admin'];
         if (isSuperAdmin) roles.push('super_admin');
@@ -703,6 +727,141 @@ export class AuthService {
             },
             token,
         };
+    }
+
+    /** Emails a one-time code for a sign-in from a device that is not trusted yet. No session is issued here. */
+    private async startAdminDeviceChallenge(
+        user: any,
+        meta?: ClientRequestMeta,
+    ): Promise<{ success: boolean; message: string; mfaRequired?: boolean; challengeId?: string }> {
+        const challengeId = randomUUID();
+        const code = randomInt(100000, 1000000).toString();
+
+        const { error } = await supabase.from('admin_login_challenges').insert([
+            {
+                id: challengeId,
+                user_id: user.id,
+                code_hash: hashAdminCode(challengeId, code),
+                expires_at: new Date(Date.now() + ADMIN_CODE_TTL_MS).toISOString(),
+                ip: meta?.ip || null,
+                user_agent: meta?.userAgent || null,
+            },
+        ]);
+        if (error) {
+            console.error('[ADMIN MFA] Could not create sign-in challenge:', error.message);
+            return { success: false, message: 'Could not start sign-in verification. Please try again.' };
+        }
+
+        const sent = await emailService.sendEmail(user.email, 'Sendo Admin Sign-in Code', `
+            <p>Your Sendo admin sign-in code is:</p>
+            <h1 style="color: #D32F2F; font-size: 32px; letter-spacing: 5px; margin: 20px 0;">${code}</h1>
+            <p>This code expires in 10 minutes. If you did not try to sign in, change your password and ignore this email.</p>
+        `);
+        if (!sent?.success) {
+            return { success: false, message: 'Could not send the sign-in code. Please try again.' };
+        }
+
+        return {
+            success: true,
+            message: 'Enter the 6-digit code we emailed you.',
+            mfaRequired: true,
+            challengeId,
+        };
+    }
+
+    /** Checks the emailed code. On success issues the session and, if asked, a 30-day trusted-device token. */
+    async verifyAdminDevice(
+        challengeId: string,
+        code: string,
+        trustDevice: boolean,
+        meta?: ClientRequestMeta,
+    ): Promise<{ success: boolean; message: string; data?: any; token?: string; deviceToken?: string }> {
+        const invalid = { success: false, message: 'Invalid or expired code. Sign in again.' };
+        if (!challengeId || !code) {
+            return { success: false, message: 'Challenge and code are required' };
+        }
+
+        const { data: challenge } = await supabase
+            .from('admin_login_challenges')
+            .select('*')
+            .eq('id', challengeId)
+            .maybeSingle();
+        if (
+            !challenge ||
+            challenge.consumed_at ||
+            new Date(challenge.expires_at).getTime() < Date.now() ||
+            challenge.attempts >= ADMIN_CODE_MAX_ATTEMPTS
+        ) {
+            return invalid;
+        }
+
+        // Count the attempt before checking the code, so guessing is capped per challenge.
+        await supabase
+            .from('admin_login_challenges')
+            .update({ attempts: challenge.attempts + 1 })
+            .eq('id', challenge.id);
+
+        if (!safeHexEqual(hashAdminCode(challenge.id, String(code).trim()), challenge.code_hash)) {
+            return invalid;
+        }
+
+        await supabase
+            .from('admin_login_challenges')
+            .update({ consumed_at: new Date().toISOString() })
+            .eq('id', challenge.id);
+
+        const { data: user } = await supabase
+            .from('users')
+            .select('*')
+            .eq('id', challenge.user_id)
+            .eq('is_admin', true)
+            .maybeSingle();
+        if (!user) return invalid;
+
+        let deviceToken: string | undefined;
+        if (trustDevice) {
+            const candidate = randomBytes(32).toString('hex');
+            const { error: trustErr } = await supabase.from('admin_trusted_devices').insert([
+                {
+                    user_id: user.id,
+                    token_hash: hashSecret(candidate),
+                    label: meta?.device || null,
+                    ip: meta?.ip || null,
+                    user_agent: meta?.userAgent || null,
+                    last_used_at: new Date().toISOString(),
+                    expires_at: new Date(Date.now() + TRUSTED_DEVICE_TTL_MS).toISOString(),
+                },
+            ]);
+            if (trustErr) {
+                // The sign-in still succeeds; the device just isn't remembered.
+                console.error('[ADMIN MFA] Could not store trusted device:', trustErr.message);
+            } else {
+                deviceToken = candidate;
+            }
+        }
+
+        const session = await this.issueAdminSession(user, meta);
+        return { ...session, deviceToken };
+    }
+
+    private async isTrustedAdminDevice(userId: string, token?: string): Promise<boolean> {
+        if (!token || typeof token !== 'string' || token.length < 32) return false;
+
+        const { data } = await supabase
+            .from('admin_trusted_devices')
+            .select('id')
+            .eq('user_id', userId)
+            .eq('token_hash', hashSecret(token))
+            .is('revoked_at', null)
+            .gt('expires_at', new Date().toISOString())
+            .maybeSingle();
+        if (!data) return false;
+
+        await supabase
+            .from('admin_trusted_devices')
+            .update({ last_used_at: new Date().toISOString() })
+            .eq('id', data.id);
+        return true;
     }
 
     async adminLogout(

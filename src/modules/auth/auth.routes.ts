@@ -20,6 +20,7 @@ router.post('/guest-token', authController.issueGuestToken);
 // Admin login (email + password)
 // Note: keep this route path stable because Sendo-v2 proxies it at /api/auth/admin/login.
 router.post('/admin/login', authController.adminLogin);
+router.post('/admin/verify-device', authController.adminVerifyDevice);
 router.post('/admin/logout', authMiddleware, authController.adminLogout);
 router.post('/register/admin', authController.registerAdmin);
 router.get('/admin/me', authMiddleware, authController.adminMe);
