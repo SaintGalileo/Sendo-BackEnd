@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import axios from 'axios';
 import { supabase } from '../../config/supabase';
+import { normalizePreparationTime } from '../../common/utils/prepTime.util';
 import { SocketService } from '../notifications/socket.service';
 import { EmailService } from '../notifications/email.service';
 import { MerchantEarningsService } from './earnings.service';
@@ -44,7 +45,7 @@ export class MerchantOnboardingService {
         offDays: string[] | undefined = undefined,
         isPickupOnly: boolean = false,
         deliveryRadius: number = 0,
-        preparationTime: string = '15-25',
+        preparationTime: string = '45-60 min',
         deliveryFee: number = 0,
         categories?: string[]
     ) {
@@ -81,7 +82,7 @@ export class MerchantOnboardingService {
                     is_pickup_only: isPickupOnly,
                     fulfillment_modes: isPickupOnly ? 'pickup' : 'delivery',
                     delivery_radius: deliveryRadius,
-                    preparation_time: preparationTime,
+                    preparation_time: normalizePreparationTime(preparationTime),
                     delivery_fee: deliveryFee
                 },
             ])

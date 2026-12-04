@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { supabase } from '../../config/supabase';
+import { normalizePreparationTime } from '../../common/utils/prepTime.util';
 import { EmailService } from '../notifications/email.service';
 import axios from 'axios';
 import jwt from 'jsonwebtoken';
@@ -379,7 +380,7 @@ export class AuthService {
         offDays: string[] | undefined = undefined,
         isPickupOnly: boolean = false,
         deliveryRadius: number = 0,
-        preparationTime: string = '15-25',
+        preparationTime: string = '45-60 min',
         deliveryFee: number = 0,
         email?: string,
         categories?: string[],
@@ -502,7 +503,7 @@ export class AuthService {
                     is_pickup_only: isPickupOnly,
                     fulfillment_modes: isPickupOnly ? 'pickup' : 'delivery',
                     delivery_radius: deliveryRadius,
-                    preparation_time: preparationTime,
+                    preparation_time: normalizePreparationTime(preparationTime),
                     delivery_fee: deliveryFee,
                 },
             ])
