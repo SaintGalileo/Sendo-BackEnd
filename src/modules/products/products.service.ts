@@ -19,7 +19,11 @@ export class ProductsService {
 
         if (error) throw new Error(error.message);
         // Products from unverified or hidden merchants are not visible to consumers.
-        if (!isMerchantPubliclyVisible(data?.merchant)) throw new Error('Product not found');
+        if (!isMerchantPubliclyVisible(data?.merchant)) {
+            const notFound: any = new Error('Product not found');
+            notFound.statusCode = 404;
+            throw notFound;
+        }
         return data;
     }
 

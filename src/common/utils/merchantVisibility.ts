@@ -21,6 +21,8 @@ export async function assertStorePublic(storeId: string): Promise<void> {
 
     if (error) throw new Error(error.message);
     if (!isMerchantPubliclyVisible(data)) {
-        throw new Error('Store is not verified or currently unavailable.');
+        const notFound: any = new Error('Store is not verified or currently unavailable.');
+        notFound.statusCode = 404;
+        throw notFound;
     }
 }
