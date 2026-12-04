@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { authMiddleware } from '../../common/middleware/auth.middleware';
 import { roleMiddleware } from '../../common/middleware/role.middleware';
+import { NIGERIA_COUNTRY, NIGERIA_STATES } from '../../common/data/nigeriaLocations';
 import { AdminOrdersController } from './admin.orders.controller';
 import { AdminUsersController } from './admin.users.controller';
 import { AdminStoresController } from './admin.stores.controller';
@@ -133,6 +134,10 @@ router.delete('/store-employees/:id', requireSuperAdmin, (req, res) => storeEmpl
 router.get('/audit-logs', requireSuperAdmin, (req, res) => auditCtrl.list(req, res));
 
 // ── Stores ──
+// State -> city -> area lists shared with the vendor app, for the merchant forms.
+router.get('/locations', (_req, res) => {
+    res.json({ success: true, data: { country: NIGERIA_COUNTRY, states: NIGERIA_STATES } });
+});
 router.get('/stores', storesCtrl.listStores);
 router.post('/stores', (req, res) => storesCtrl.createStore(req as any, res));
 router.post('/stores/bulk-import', storesCtrl.bulkCreateStores);
