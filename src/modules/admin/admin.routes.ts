@@ -31,8 +31,11 @@ import {
     AdminStoreEmployeesController,
 } from './admin.store-employees.controller';
 import { AdminUtilityController } from './admin.utility.controller';
+import { AdminSecurityController } from './admin.security.controller';
+import { adminPermissionGate } from '../../common/security/adminAccess';
 
 const router = Router();
+const securityCtrl = new AdminSecurityController();
 const ordersCtrl = new AdminOrdersController();
 const usersCtrl = new AdminUsersController();
 const storesCtrl = new AdminStoresController();
@@ -67,6 +70,18 @@ const utilityCtrl = new AdminUtilityController();
 router.use(authMiddleware, roleMiddleware(['admin', 'super_admin']));
 
 const requireSuperAdmin = roleMiddleware(['super_admin']);
+
+// Role permissions (finance, verification, operations, support), checked against the caller's live role.
+router.use(adminPermissionGate);
+
+// ── Sessions and roles ──
+router.get('/sessions', (req, res) => securityCtrl.listMySessions(req, res));
+router.post('/sessions/revoke-others', (req, res) => securityCtrl.revokeMyOtherSessions(req, res));
+router.delete('/sessions/:id', (req, res) => securityCtrl.revokeMySession(req, res));
+router.get('/rbac', (req, res) => securityCtrl.getRbac(req, res));
+router.put('/rbac/roles/:role', requireSuperAdmin, (req, res) => securityCtrl.updateRolePermissions(req, res));
+router.put('/employees/:id/role', requireSuperAdmin, (req, res) => securityCtrl.setEmployeeRole(req, res));
+router.post('/employees/:id/revoke-sessions', requireSuperAdmin, (req, res) => securityCtrl.revokeEmployeeSessions(req, res));
 
 // Health check
 router.get('/health', (_req, res) => res.json({ success: true, message: 'Admin API healthy' }));

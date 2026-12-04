@@ -1,6 +1,7 @@
 import { supabase } from '../../config/supabase';
 import bcrypt from 'bcrypt';
 import { AuthService } from '../auth/auth.service';
+import { revokeAdminSessions } from '../../common/security/adminAccess';
 import { normalizeScope, type ScopeFilters } from './admin.scope';
 import {
     type AuditActor,
@@ -582,6 +583,7 @@ export class AdminUsersService {
         avatar_url?: string | null;
         is_admin?: boolean;
         is_super_admin?: boolean;
+        admin_role?: string | null;
         created_at?: string;
     }) {
         return {
@@ -594,6 +596,7 @@ export class AdminUsersService {
             is_super_admin: Boolean(row.is_super_admin),
             is_admin: Boolean(row.is_admin),
             role: row.is_super_admin ? 'super_admin' : 'admin',
+            admin_role: row.is_super_admin ? null : row.admin_role || null,
             active: Boolean(row.is_admin),
             created_at: row.created_at,
         };
@@ -604,7 +607,7 @@ export class AdminUsersService {
         const { data, error } = await supabase
             .from('users')
             .select(
-                'id, email, first_name, last_name, phone, avatar_url, is_admin, is_super_admin, role, date_of_birth, created_at',
+                'id, email, first_name, last_name, phone, avatar_url, is_admin, is_super_admin, admin_role, role, date_of_birth, created_at',
             )
             .eq('id', id)
             .eq('is_admin', true)
@@ -621,7 +624,7 @@ export class AdminUsersService {
         let query = supabase
             .from('users')
             .select(
-                'id, email, first_name, last_name, phone, avatar_url, is_admin, is_super_admin, role, created_at',
+                'id, email, first_name, last_name, phone, avatar_url, is_admin, is_super_admin, admin_role, role, created_at',
                 { count: 'exact' }
             )
             .eq('is_admin', true)
@@ -776,6 +779,16 @@ export class AdminUsersService {
             .single();
 
         if (error) return { success: false, message: error.message, data: null };
+
+        // A new password ends every session and trusted device that was signed in with the old one.
+        if (patch.password_hash) {
+            await revokeAdminSessions(id, { reason: 'Password changed by a super admin' });
+            await supabase
+                .from('admin_trusted_devices')
+                .update({ revoked_at: new Date().toISOString() })
+                .eq('user_id', id)
+                .is('revoked_at', null);
+        }
         return { success: true, message: 'Employee updated', data: this.mapEmployee(data) };
     }
 
@@ -821,6 +834,11 @@ export class AdminUsersService {
             .single();
 
         if (error) return { success: false, message: error.message, data: null };
+
+        // A deactivated account must lose access now, not when its token expires.
+        if (!active) {
+            await revokeAdminSessions(id, { reason: 'Account deactivated', revokedBy: actorId });
+        }
         return {
             success: true,
             message: active ? 'Employee activated' : 'Employee deactivated',
