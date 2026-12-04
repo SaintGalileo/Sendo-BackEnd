@@ -3,6 +3,8 @@ import { AdminTransactionsService } from './admin.transactions.service';
 import { AuthRequest } from '../../common/middleware/auth.middleware';
 import { actorFromRequest } from './admin.audit';
 import { payoutService } from './payout.service';
+import { cityAdminService } from './cityAdmin.service';
+import { requireCudAudit } from './admin.audit';
 
 const service = new AdminTransactionsService();
 
@@ -78,6 +80,19 @@ export class AdminTransactionsController {
             actorFromRequest((req as AuthRequest).user),
         );
         return res.status(withdrawalHttpStatus(result)).json(result);
+    }
+
+    async listCityAdmins(_req: Request, res: Response) {
+        const result = await cityAdminService.list();
+        return res.status(result.success ? 200 : 500).json(result);
+    }
+
+    async setCityAdmins(req: Request, res: Response) {
+        const audit = requireCudAudit((req as AuthRequest).user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const ids = Array.isArray(req.body?.admin_ids) ? req.body.admin_ids.map(String) : [];
+        const result = await cityAdminService.setForState(String(req.body?.state || ''), ids, { actor: audit.actor, reason: audit.reason });
+        return res.status(result.statusCode || (result.success ? 200 : 400)).json(result);
     }
 
     /** Start or retry the Paystack transfer for an approved withdrawal. */

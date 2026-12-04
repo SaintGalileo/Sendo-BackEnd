@@ -8,6 +8,7 @@ import { type AuditActor, writeAuditLog } from './admin.audit';
 import { bankChangeService } from './bankChange.service';
 import { recordLedgerEntry } from './ledger.service';
 import { payoutService } from './payout.service';
+import { cityAdminService } from './cityAdmin.service';
 import { payoutsEnabled } from '../../common/utils/payout';
 
 interface PaginationFilters {
@@ -464,6 +465,15 @@ export class AdminTransactionsService {
         if (decision.action === 'blocked') {
             return fail(decision.message, { statusCode: decision.code === 'self_approval' ? 403 : 400 });
         }
+
+        // Payouts need a super admin and the city admin for the payee's state, as two different people.
+        const signoff = await cityAdminService.checkWithdrawalSignoff(
+            kind,
+            existing,
+            actor.id,
+            decision.action === 'second' ? existing.first_approved_by : null,
+        );
+        if (!signoff.ok) return fail(signoff.message, { statusCode: 403 });
 
         const nowIso = new Date().toISOString();
 
