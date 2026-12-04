@@ -1007,9 +1007,17 @@ export class MerchantController {
                 bankCode: bankCode.toString().trim(),
                 bankName: bankName.toString().trim(),
                 accountName: accountName.toString().trim(),
-            });
+            }, userId);
 
-            return sendResponse(res, 200, true, 'Payout account saved successfully', updatedStore);
+            return sendResponse(
+                res,
+                200,
+                true,
+                (updatedStore as any)?.pending_bank_change
+                    ? 'Your bank change was submitted for review. Your current account stays in use until it is approved.'
+                    : 'Payout account saved successfully',
+                updatedStore,
+            );
         } catch (error: any) {
             return sendResponse(res, 500, false, error.message);
         }

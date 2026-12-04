@@ -10,6 +10,7 @@ import { AdminCouponsController } from './admin.coupons.controller';
 import { AdminDashboardController } from './admin.dashboard.controller';
 import { AdminTransactionsController } from './admin.transactions.controller';
 import { AdminFinanceController } from './admin.finance.controller';
+import { AdminBankChangeController } from './admin.bankChange.controller';
 import { AdminItemsController } from './admin.items.controller';
 import { AdminCategoriesController } from './admin.categories.controller';
 import { AdminAttributesController } from './admin.attributes.controller';
@@ -47,6 +48,7 @@ const couponsCtrl = new AdminCouponsController();
 const dashboardCtrl = new AdminDashboardController();
 const transactionsCtrl = new AdminTransactionsController();
 const financeCtrl = new AdminFinanceController();
+const bankChangeCtrl = new AdminBankChangeController();
 const itemsCtrl = new AdminItemsController();
 const categoriesCtrl = new AdminCategoriesController();
 const attributesCtrl = new AdminAttributesController();
@@ -158,6 +160,10 @@ router.get('/dispatch/orders/available', dispatchCtrl.listAvailableOrders);
 router.get('/dispatch/orders/ongoing', dispatchCtrl.listOngoingOrders);
 router.get('/dispatch/orders/:orderId/recommended-couriers', dispatchCtrl.getRecommendedCouriers);
 router.post('/dispatch/orders/:orderId/assign', dispatchCtrl.assignCourier);
+
+// ── Payout bank changes (review queue) ──
+router.get('/bank-changes', bankChangeCtrl.list);
+router.put('/bank-changes/:id/status', bankChangeCtrl.decide);
 
 // ── Transactions ──
 // ── Finance (wallets, funds, commission, reconciliation) ──
