@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { supabase } from '../../config/supabase';
 import { isMerchantAvailable } from '../../common/utils/helpers';
+import { assertStorePublic } from '../../common/utils/merchantVisibility';
 import {
     DEFAULT_MERCHANT_DELIVERY_RADIUS_KM,
     haversineDistanceKm,
@@ -447,6 +448,7 @@ export class StoresService {
     }
 
     async getStoreMenu(storeId: string) {
+        await assertStorePublic(storeId);
         const [{ data: categories, error: catErr }, { data: allProducts, error: prodErr }] =
             await Promise.all([
                 supabase
@@ -489,6 +491,7 @@ export class StoresService {
     }
 
     async getStoreCategories(storeId: string) {
+        await assertStorePublic(storeId);
         const { data, error } = await supabase
             .from('categories')
             .select('*')
@@ -499,6 +502,7 @@ export class StoresService {
     }
 
     async getStoreProducts(storeId: string, pagination: any) {
+        await assertStorePublic(storeId);
         const from = pagination.offset;
         const to = from + pagination.limit - 1;
 

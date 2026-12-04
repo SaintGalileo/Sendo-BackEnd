@@ -334,6 +334,8 @@ export class AdminStoresService {
         const updates: Record<string, unknown> = {};
         const isVerifyAction = normalized === 'verified' || normalized === 'active' || normalized === 'approved';
         const wasAlreadyVerified = Boolean(existing.verified_at) || String(existing.status || '').toLowerCase() === 'verified';
+        // Set when an admin force-verifies a store that has not passed the KYC checks.
+        let forcedReason: string | null = null;
 
         if (isVerifyAction) {
             if (!existing.verified_at && !force) {
@@ -342,6 +344,16 @@ export class AdminStoresService {
                     return {
                         success: false,
                         message: `Cannot verify — missing: ${check.missing.join(', ')}`,
+                        data: null,
+                    };
+                }
+            }
+            if (!existing.verified_at && force) {
+                forcedReason = requireAuditReason(reason) || requireAuditReason(audit?.reason);
+                if (!forcedReason) {
+                    return {
+                        success: false,
+                        message: 'Forcing verification requires a reason (min 3 characters)',
                         data: null,
                     };
                 }
@@ -405,10 +417,20 @@ export class AdminStoresService {
 
         if (error) return { success: false, message: error.message, data: null };
 
+        // Keep the KYC record in step with the store decision so the admin sees one truth.
+        if (isVerifyAction) {
+            await this.syncMerchantVerification(id, 'verified', null);
+        } else if (normalized === 'rejected' || normalized === 'denied') {
+            await this.syncMerchantVerification(id, 'rejected', requireAuditReason(reason));
+        }
+
         if (audit?.actor) {
             const auditReason =
-                normalized === 'suspended' || normalized === 'rejected' || normalized === 'denied'
-                    ? requireAuditReason(reason)
+                forcedReason ||
+                normalized === 'suspended' ||
+                normalized === 'rejected' ||
+                normalized === 'denied'
+                    ? forcedReason || requireAuditReason(reason)
                     : requireAuditReason(audit.reason) || 'Status updated via admin';
             if (auditReason) {
                 await writeAuditLog({
@@ -431,6 +453,45 @@ export class AdminStoresService {
         }
 
         return { success: true, message: 'Store status updated', data };
+    }
+
+    /**
+     * Mirror a store decision onto its newest merchant_verifications (KYC) row.
+     * Non-blocking: the store status change has already been committed.
+     */
+    private async syncMerchantVerification(
+        merchantId: string,
+        status: 'verified' | 'rejected',
+        rejectionReason: string | null,
+    ): Promise<void> {
+        try {
+            const { data: latest, error: findErr } = await supabase
+                .from('merchant_verifications')
+                .select('id')
+                .eq('merchant_id', merchantId)
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+
+            if (findErr) {
+                console.warn('[syncMerchantVerification] lookup failed:', findErr.message);
+                return;
+            }
+            if (!latest) return; // store was created by admin without a KYC submission
+
+            const { error: updErr } = await supabase
+                .from('merchant_verifications')
+                .update({
+                    status,
+                    rejection_reason: status === 'rejected' ? rejectionReason : null,
+                    updated_at: new Date().toISOString(),
+                })
+                .eq('id', latest.id);
+
+            if (updErr) console.warn('[syncMerchantVerification] update failed:', updErr.message);
+        } catch (err: any) {
+            console.warn('[syncMerchantVerification] unexpected error:', err?.message || err);
+        }
     }
 
     private async notifyMerchantVerified(store: any): Promise<void> {

@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { AuthRequest } from '../../common/middleware/auth.middleware';
+import { JWT_SECRET } from '../../config/jwt';
 import { AuthService } from './auth.service';
 import { clientMetaFromRequest } from '../../common/utils/requestMeta';
 
@@ -252,8 +253,7 @@ export class AuthController {
     }
 
     async issueGuestToken(_req: Request, res: Response) {
-        const secret = process.env.JWT_SECRET || 'your_super_secret_jwt_key';
-        const token = jwt.sign({ role: 'guest', isGuest: true }, secret, { expiresIn: '12h' });
+        const token = jwt.sign({ role: 'guest', isGuest: true }, JWT_SECRET, { expiresIn: '12h' });
         return res.status(200).json({ success: true, token });
     }
 }

@@ -1,12 +1,11 @@
 import { Router } from 'express';
 import { ServiceabilityController } from './serviceability.controller';
-import { authMiddleware } from '../../common/middleware/auth.middleware';
 
+// Public by design: the consumer, merchant, and courier apps check coverage before sign-in.
 const router = Router();
 const controller = new ServiceabilityController();
 
-router.use(authMiddleware);
-
 router.get('/', controller.check.bind(controller));
+router.get('/locations', controller.locations.bind(controller));
 
 export default router;

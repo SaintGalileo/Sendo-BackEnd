@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { HIDDEN_MERCHANT_STATUSES, isMerchantPubliclyVisible } from '../../common/utils/merchantVisibility';
 
 export class ProductsService {
     async getProductById(productId: string) {
@@ -17,11 +18,21 @@ export class ProductsService {
             .single();
 
         if (error) throw new Error(error.message);
+        // Products from unverified or hidden merchants are not visible to consumers.
+        if (!isMerchantPubliclyVisible(data?.merchant)) throw new Error('Product not found');
         return data;
     }
 
     async getProducts(filters: any, pagination: any) {
-        let query = supabase.from('products').select('*, merchant:merchants(*), category:categories(*), extra_groups:product_extra_groups(*, options:product_extra_options(*))', { count: 'exact' });
+        // Inner join on merchants so unverified or hidden stores never leak products.
+        let query = supabase
+            .from('products')
+            .select(
+                '*, merchant:merchants!inner(*), category:categories(*), extra_groups:product_extra_groups(*, options:product_extra_options(*))',
+                { count: 'exact' },
+            )
+            .or('verification_status.eq.verified,verified.eq.true', { foreignTable: 'merchant' })
+            .not('merchant.status', 'in', `(${HIDDEN_MERCHANT_STATUSES.map((s) => `"${s}"`).join(',')})`);
 
         if (filters.storeId) {
             query = query.eq('merchant_id', filters.storeId);
