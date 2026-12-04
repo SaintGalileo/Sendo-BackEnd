@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { MAX_ACTIVE_COURIER_ORDERS } from '../../common/constants/dispatch';
 import { SocketService } from '../notifications/socket.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { OrderStatus } from '../../common/constants/orderStatus';
@@ -481,10 +482,10 @@ export class AdminDispatchService {
         if (countError) {
             return { success: false, message: countError.message };
         }
-        if ((activeCount || 0) >= 3) {
+        if ((activeCount || 0) >= MAX_ACTIVE_COURIER_ORDERS) {
             return {
                 success: false,
-                message: 'Courier already has the maximum of 3 active orders',
+                message: `Courier already has the maximum of ${MAX_ACTIVE_COURIER_ORDERS} active orders`,
             };
         }
 

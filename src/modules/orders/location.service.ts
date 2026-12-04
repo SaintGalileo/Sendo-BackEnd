@@ -1,6 +1,7 @@
 import axios from 'axios';
 import dotenv from 'dotenv';
 import { haversineDistanceKm } from '../../common/utils/geo.util';
+import { MAX_ACTIVE_COURIER_ORDERS } from '../../common/constants/dispatch';
 import { supabase } from '../../config/supabase';
 
 dotenv.config();
@@ -46,7 +47,7 @@ const ACTIVE_DISPATCH_STATUSES = [
     'on_the_way',
 ];
 
-const MAX_ACTIVE_ORDERS_FOR_RANKING = 3;
+const MAX_ACTIVE_ORDERS_FOR_RANKING = MAX_ACTIVE_COURIER_ORDERS;
 
 export function isValidLatLng(point: unknown): point is LatLng {
     if (!point || typeof point !== 'object') return false;
