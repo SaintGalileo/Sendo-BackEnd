@@ -174,6 +174,48 @@ function annotateAvailability(stores: any[]) {
     }));
 }
 
+async function attachRealRatings(stores: any[]): Promise<any[]> {
+    if (!stores || stores.length === 0) return [];
+    const ids = stores.map((s) => s.id).filter(Boolean);
+    if (ids.length === 0) return stores;
+
+    try {
+        const { data: reviewRows, error } = await supabase
+            .from('reviews')
+            .select('merchant_id, rating')
+            .in('merchant_id', ids);
+
+        if (error) {
+            return stores;
+        }
+
+        const stats = new Map<string, { sum: number; count: number }>();
+        for (const row of reviewRows || []) {
+            const mid = (row as any).merchant_id;
+            const rating = Number((row as any).rating);
+            if (!mid || isNaN(rating)) continue;
+            const cur = stats.get(mid) || { sum: 0, count: 0 };
+            cur.sum += rating;
+            cur.count += 1;
+            stats.set(mid, cur);
+        }
+
+        return stores.map((store) => {
+            const st = stats.get(store.id);
+            if (!st || st.count === 0) {
+                return { ...store, rating: 0, review_count: 0 };
+            }
+            return {
+                ...store,
+                rating: Number((st.sum / st.count).toFixed(1)),
+                review_count: st.count,
+            };
+        });
+    } catch {
+        return stores;
+    }
+}
+
 function normalizeRegionName(val?: unknown): string {
     return String(val || '')
         .trim()
@@ -273,7 +315,7 @@ export class StoresService {
             const from = pagination.offset;
             const to = from + pagination.limit;
             return {
-                data: filtered.slice(from, to),
+                data: await attachRealRatings(filtered.slice(from, to)),
                 totalCount: filtered.length,
             };
         }
@@ -295,7 +337,7 @@ export class StoresService {
             const from = pagination.offset;
             const to = from + pagination.limit;
             return {
-                data: sorted.slice(from, to),
+                data: await attachRealRatings(sorted.slice(from, to)),
                 totalCount: sorted.length,
             };
         }
@@ -308,7 +350,7 @@ export class StoresService {
         if (error) throw new Error(error.message);
 
         return {
-            data: annotateAvailability(data || []),
+            data: await attachRealRatings(annotateAvailability(data || [])),
             totalCount: count || 0,
         };
     }
@@ -412,7 +454,7 @@ export class StoresService {
         const from = pagination.offset;
         const to = from + pagination.limit;
         return {
-            data: stores.slice(from, to),
+            data: await attachRealRatings(stores.slice(from, to)),
             totalCount: stores.length,
         };
     }
@@ -471,10 +513,13 @@ export class StoresService {
             throw new Error('Store is not verified or currently unavailable.');
         }
 
-        return {
-            ...sanitizePublicStore(data),
-            is_available: isMerchantAvailable(data),
-        };
+        const [enriched] = await attachRealRatings([
+            {
+                ...sanitizePublicStore(data),
+                is_available: isMerchantAvailable(data),
+            },
+        ]);
+        return enriched;
     }
 
     async getStoreMenu(storeId: string) {
