@@ -111,9 +111,10 @@ export class AdminUsersService {
         const { city, state } = normalizeScope(scope);
         if (!city && !state) return null;
         let q = supabase.from('addresses').select('user_id');
-        if (city) q = q.eq('city', city);
-        if (state) q = q.eq('state', state);
-        const { data, error } = await q.limit(5000);
+        // Free-text city/state — match case-insensitively so "uyo" / "Uyo" both work.
+        if (city) q = q.ilike('city', city);
+        if (state) q = q.ilike('state', state);
+        const { data, error } = await q.limit(20000);
         if (error) {
             console.error('[users] addresses zone filter:', error.message);
             return [];
@@ -129,15 +130,20 @@ export class AdminUsersService {
     }
 
     async listCustomers(filters: ListFilters) {
-        const page = filters.page || 1;
-        const limit = filters.limit || 20;
+        const page = Math.max(1, filters.page || 1);
+        const limit = Math.min(Math.max(filters.limit || 20, 1), 100);
         const offset = (page - 1) * limit;
         const proUserIds = await this.getProUserIds();
-        const zoneUserIds = await this.customerIdsForZone({
-            city: filters.city,
-            state: filters.state,
-            zone: filters.zone,
-        });
+        const search = String(filters.search || '').trim();
+        // Search by identity should work platform-wide so ops can find a customer
+        // even when they have no address in the selected zone yet.
+        const zoneUserIds = search
+            ? null
+            : await this.customerIdsForZone({
+                  city: filters.city,
+                  state: filters.state,
+                  zone: filters.zone,
+              });
 
         if (zoneUserIds && zoneUserIds.length === 0) {
             return {
@@ -158,10 +164,20 @@ export class AdminUsersService {
             query = query.in('id', zoneUserIds);
         }
 
-        if (filters.search) {
-            query = query.or(
-                `first_name.ilike.%${filters.search}%,last_name.ilike.%${filters.search}%,phone.ilike.%${filters.search}%,email.ilike.%${filters.search}%`,
-            );
+        if (search) {
+            const uuidRe =
+                /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+            if (uuidRe.test(search)) {
+                query = query.eq('id', search);
+            } else if (search.includes('@')) {
+                query = query.ilike('email', `%${search}%`);
+            } else if (/^[\d+\-\s()]{7,}$/.test(search)) {
+                query = query.ilike('phone', `%${search}%`);
+            } else {
+                query = query.or(
+                    `first_name.ilike.%${search}%,last_name.ilike.%${search}%,phone.ilike.%${search}%,email.ilike.%${search}%`,
+                );
+            }
         }
 
         const statusFilter = String(filters.status || '').toLowerCase();
