@@ -23,6 +23,7 @@ import {
   engineerPulseSchema,
   engineerWeeklySchema,
   exportQuerySchema,
+  leaderboardQuerySchema,
   guidParam,
   parseReportFilters,
   priorityCreateSchema,
@@ -71,6 +72,8 @@ import {
   RosterInput,
   upsertRosterMember,
 } from './services/gmReporting.service';
+import { loadLeaderboard } from './services/leaderboard.service';
+import type { LeaderboardPeriod } from './leaderboard';
 import { buildExportTable } from './export/dataset';
 import { toCsv } from './export/csv';
 import { renderPdf } from './export/pdf';
@@ -297,6 +300,18 @@ eodRouter.patch(
 
     const updated = await updateOwnPriorityStatus(ctx.client, id.value, body.value.status);
     res.json({ success: true, data: updated });
+  }),
+);
+
+// Scores only. The SQL function checks GM, reader, or active roster, and returns counts with no notes.
+eodRouter.get(
+  '/leaderboard',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const parsed = validateWith<{ period: LeaderboardPeriod }>(leaderboardQuerySchema, req.query);
+    if (!parsed.ok) return invalid(res, parsed.errors);
+    const board = await loadLeaderboard(ctx.client, parsed.value.period, new Date());
+    res.json({ success: true, data: board });
   }),
 );
 
