@@ -385,7 +385,8 @@ export class AuthService {
         email?: string,
         categories?: string[],
         area?: string,
-        serviceAreas?: Array<{ country?: string; state: string; city: string; area?: string }>
+        serviceAreas?: Array<{ country?: string; state: string; city: string; area?: string }>,
+        allowAdditionalStore = false,
     ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
         if (!decoded) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };

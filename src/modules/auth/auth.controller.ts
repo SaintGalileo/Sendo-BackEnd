@@ -137,7 +137,8 @@ export class AuthController {
             email,
             categories,
             area,
-            serviceAreas || service_areas
+            serviceAreas || service_areas,
+            Boolean(req.body?.addStore || req.body?.allowAdditionalStore),
         );
         return res.status(result.success ? 201 : 400).json(result);
     }
