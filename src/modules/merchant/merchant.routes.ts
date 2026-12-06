@@ -61,8 +61,9 @@ router.put('/orders/:id/status', merchantController.updateOrderStatus);
 router.post('/upload-evidence', merchantController.uploadEvidence);
 router.post('/orders/:id/evidence/upload', merchantController.uploadEvidence);
 
-// Earnings
+// Earnings & Reviews
 router.get('/earnings', merchantController.getEarnings);
+router.get('/reviews', merchantController.getReviews);
 
 // Payout Account (SeerBit)
 router.get('/banks', merchantController.getBanks);

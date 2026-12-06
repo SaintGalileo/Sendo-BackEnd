@@ -1157,6 +1157,50 @@ export class MerchantController {
             return sendResponse(res, 500, false, error.message);
         }
     }
+
+    async getReviews(req: AuthRequest, res: Response) {
+        try {
+            if (!req.user || !req.user.id) return sendResponse(res, 401, false, 'Unauthorized');
+            const result = await merchantService.getMerchantByUserId(
+                req.user.id,
+                getMerchantIdFromReq(req),
+            );
+            if (!result.success || !result.data) {
+                return sendResponse(res, 404, false, 'Merchant store not found');
+            }
+
+            const { data: rows, error } = await supabase
+                .from('reviews')
+                .select('id, rating, comment, order_id, created_at, user:users(first_name, last_name, full_name, avatar_url)')
+                .eq('merchant_id', result.data.id)
+                .order('created_at', { ascending: false })
+                .limit(100);
+
+            if (error) throw new Error(error.message);
+
+            const reviews = rows || [];
+            const totalReviews = reviews.length;
+            const avg =
+                totalReviews > 0
+                    ? reviews.reduce((sum: number, r: any) => sum + Number(r.rating || 0), 0) / totalReviews
+                    : Number(result.data.rating || 0);
+
+            const breakdown: Record<number, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+            for (const r of reviews) {
+                const star = Math.min(5, Math.max(1, Math.round(Number((r as any).rating || 0))));
+                breakdown[star] = (breakdown[star] || 0) + 1;
+            }
+
+            return sendResponse(res, 200, true, 'Merchant reviews fetched', {
+                averageRating: Number(avg.toFixed(1)),
+                totalReviews,
+                breakdown,
+                items: reviews,
+            });
+        } catch (error: any) {
+            return sendResponse(res, 500, false, error.message);
+        }
+    }
 }
 
 
