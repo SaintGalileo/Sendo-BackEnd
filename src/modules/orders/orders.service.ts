@@ -656,8 +656,13 @@ export class OrdersService {
         }
 
         // Verify pickup code if completing a pickup order
-        if (status === OrderStatus.DELIVERED && isPickup && (existingOrder as any).pickup_code) {
-            const expectedCode = String((existingOrder as any).pickup_code).trim();
+        if (status === OrderStatus.DELIVERED && isPickup) {
+            const expectedCode = (existingOrder as any).pickup_code
+                ? String((existingOrder as any).pickup_code).trim()
+                : '';
+            if (!expectedCode) {
+                throw new Error('Pickup verification code is not available for this order.');
+            }
             const providedCode = verificationCode != null ? String(verificationCode).trim() : '';
             if (!providedCode || providedCode !== expectedCode) {
                 throw new Error('Invalid pickup verification code. Please ask the customer for their 4-digit code.');

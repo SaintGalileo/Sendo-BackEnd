@@ -622,12 +622,13 @@ export class MerchantController {
             }
 
             const code = req.body.code || req.body.driver_pickup_code || req.body.claim_code;
-            if (existing.driver_pickup_code) {
-                const expectedCode = String(existing.driver_pickup_code).trim();
-                const providedCode = code != null ? String(code).trim() : '';
-                if (!providedCode || providedCode !== expectedCode) {
-                    return sendResponse(res, 400, false, 'Invalid rider claim code. Please check the 4-digit code provided by the rider.');
-                }
+            const expectedCode = existing.driver_pickup_code ? String(existing.driver_pickup_code).trim() : '';
+            if (!expectedCode) {
+                return sendResponse(res, 400, false, 'No rider claim code is assigned to this order yet. Ensure a rider has been assigned.');
+            }
+            const providedCode = code != null ? String(code).trim() : '';
+            if (!providedCode || providedCode !== expectedCode) {
+                return sendResponse(res, 400, false, 'Invalid rider claim code. Please check the 4-digit code provided by the rider.');
             }
 
             const evidenceUrl = req.body.evidence_url || req.body.image_url || req.body.evidence || req.body.photo_url;
