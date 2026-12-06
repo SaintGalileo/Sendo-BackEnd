@@ -381,7 +381,8 @@ export class AdminOrdersService {
     }
 
     async quotePosDeliveryFee(input: {
-        merchant_id: string;
+        merchant_id?: string;
+        merchant_ids?: string[];
         address_id?: string;
         delivery_address?: string;
         delivery_lat?: number;
@@ -389,19 +390,21 @@ export class AdminOrdersService {
         courier_id?: string;
     }) {
         try {
-            const { data: merchant, error: mErr } = await supabase
-                .from('merchants')
-                .select('id, latitude, longitude, name')
-                .eq('id', input.merchant_id)
-                .single();
-            if (mErr || !merchant) return { success: false, message: 'Merchant not found', data: null };
+            const merchantIds = [
+                ...new Set(
+                    [
+                        ...(Array.isArray(input.merchant_ids) ? input.merchant_ids : []),
+                        input.merchant_id,
+                    ]
+                        .map((id) => String(id || '').trim())
+                        .filter(Boolean),
+                ),
+            ];
+            if (!merchantIds.length) {
+                return { success: false, message: 'merchant_id or merchant_ids is required', data: null };
+            }
 
             const { locationService, parseLatLng } = await import('../orders/location.service');
-
-            const merchantPoint = parseLatLng(merchant.latitude, merchant.longitude);
-            if (!merchantPoint) {
-                return { success: false, message: 'Merchant has no map coordinates on file', data: null };
-            }
 
             let customerPoint: { lat: number; lng: number } | null = null;
             let addressLabel: string | null = input.delivery_address?.trim() || null;
@@ -430,6 +433,37 @@ export class AdminOrdersService {
                 };
             }
 
+            const { data: merchants, error: mErr } = await supabase
+                .from('merchants')
+                .select('id, latitude, longitude, name')
+                .in('id', merchantIds);
+            if (mErr) return { success: false, message: mErr.message || 'Could not load stores', data: null };
+
+            const stores = (merchants || [])
+                .map((merchant: any) => {
+                    const point = parseLatLng(merchant.latitude, merchant.longitude);
+                    if (!point) return null;
+                    return {
+                        id: String(merchant.id),
+                        name: String(merchant.name || 'Store'),
+                        point,
+                    };
+                })
+                .filter(Boolean) as Array<{ id: string; name: string; point: { lat: number; lng: number } }>;
+
+            if (!stores.length) {
+                return { success: false, message: 'Merchant has no map coordinates on file', data: null };
+            }
+            if (stores.length < merchantIds.length) {
+                const found = new Set(stores.map((s) => s.id));
+                const missing = merchantIds.find((id) => !found.has(id));
+                return {
+                    success: false,
+                    message: `Store ${missing || ''} has no map coordinates on file`.trim(),
+                    data: null,
+                };
+            }
+
             let courierPoint: { lat: number; lng: number } | null = null;
             if (input.courier_id) {
                 const { data: loc } = await supabase
@@ -440,28 +474,40 @@ export class AdminOrdersService {
                 courierPoint = parseLatLng(loc?.lat, loc?.lng);
             }
 
-            const trip = await locationService.calculateTwoLegTrip(
+            const trip = await locationService.calculateMultiStoreTrip(
                 courierPoint,
-                merchantPoint,
+                stores,
                 customerPoint,
             );
+            const first = trip.orderedStores[0];
             return {
                 success: true,
                 data: {
-                    // Full delivery fee = pickup leg + dropoff leg (already summed).
+                    // One courier trip across all cart stores — not N independent deliveries.
                     fee: trip.fee,
                     pickup_fee: trip.pickupFee,
+                    inter_store_fee: trip.interStoreFee,
                     dropoff_fee: trip.dropoffFee,
                     courier_earning: trip.courierEarning,
                     pickup_distance_km: trip.pickupDistanceKm,
+                    inter_store_distance_km: trip.interStoreDistanceKm,
                     dropoff_distance_km: trip.dropoffDistanceKm,
                     total_distance_km: trip.totalDistanceKm,
                     includes_courier_pickup: trip.includesPickupLeg,
                     used_pickup_flat_fee: Boolean(trip.usedPickupFlatFee),
-                    // Flat amount is ONLY the courier→store leg when GPS is missing.
                     pickup_flat_fee: trip.pickupFlatFee || 0,
                     address_label: addressLabel,
-                    merchant_name: merchant.name,
+                    merchant_name: first?.name,
+                    merchant_id: first?.id,
+                    multi_store: trip.orderedStores.length > 1,
+                    route: trip.orderedStores.map((s) => ({
+                        merchant_id: s.id,
+                        store_name: s.name,
+                        sequence: s.sequence,
+                        distance_to_customer_km: s.distance_to_customer_km,
+                    })),
+                    legs: trip.legs,
+                    allocations: trip.allocations,
                 },
             };
         } catch (e: any) {

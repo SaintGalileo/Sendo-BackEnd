@@ -41,6 +41,42 @@ export type TwoLegPricing = {
     pickupFlatFee?: number;
 };
 
+export type MultiStoreStop = {
+    id: string;
+    name: string;
+    point: LatLng;
+};
+
+export type MultiStoreLeg = {
+    kind: 'pickup' | 'inter_store' | 'dropoff';
+    from_label: string;
+    to_label: string;
+    from_merchant_id?: string;
+    to_merchant_id?: string;
+    distance_km: number;
+    fee: number;
+};
+
+export type MultiStorePricing = {
+    /** Pickup order: closest-to-customer first, then remaining stores. */
+    orderedStores: Array<MultiStoreStop & { sequence: number; distance_to_customer_km: number }>;
+    legs: MultiStoreLeg[];
+    pickupFee: number;
+    interStoreFee: number;
+    dropoffFee: number;
+    fee: number;
+    courierEarning: number;
+    pickupDistanceKm: number;
+    interStoreDistanceKm: number;
+    dropoffDistanceKm: number;
+    totalDistanceKm: number;
+    includesPickupLeg: boolean;
+    usedPickupFlatFee: boolean;
+    pickupFlatFee: number;
+    /** Per-store fee share so multi POS orders do not each charge a full trip. */
+    allocations: Array<{ merchant_id: string; fee: number }>;
+};
+
 export type RankedCourierCandidate = {
     courierId: string;
     userId: string | null;
@@ -290,6 +326,144 @@ export class LocationService {
             includesPickupLeg,
             usedPickupFlatFee: !includesPickupLeg,
             pickupFlatFee: !includesPickupLeg ? flatPickup : 0,
+        };
+    }
+
+    /**
+     * One courier multi-store trip for POS carts spanning several merchants.
+     * Order: closest store to the customer first, then remaining stores, then dropoff once.
+     * Fee = one pickup (flat or courier→first) + store→store hops + one last-store→customer dropoff.
+     */
+    async calculateMultiStoreTrip(
+        courierPoint: LatLng | null,
+        stores: MultiStoreStop[],
+        customerPoint: LatLng,
+        options?: { useCache?: boolean; vehicleType?: string | null },
+    ): Promise<MultiStorePricing> {
+        await this.refreshPricing();
+        if (!stores.length) {
+            throw new Error('At least one store is required for a delivery quote');
+        }
+        if (!isValidLatLng(customerPoint)) {
+            throw new Error('Customer location is required for a delivery quote');
+        }
+
+        const unique = new Map<string, MultiStoreStop>();
+        for (const store of stores) {
+            if (!store?.id || !isValidLatLng(store.point)) continue;
+            unique.set(String(store.id), {
+                id: String(store.id),
+                name: String(store.name || 'Store'),
+                point: store.point,
+            });
+        }
+        const list = [...unique.values()];
+        if (!list.length) {
+            throw new Error('No stores with valid map coordinates');
+        }
+
+        const orderedStores = list
+            .map((store) => ({
+                ...store,
+                distance_to_customer_km: round2(haversineDistanceKm(store.point, customerPoint)),
+            }))
+            .sort((a, b) => a.distance_to_customer_km - b.distance_to_customer_km)
+            .map((store, index) => ({ ...store, sequence: index + 1 }));
+
+        const first = orderedStores[0];
+        const last = orderedStores[orderedStores.length - 1];
+        const flatPickup = Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0);
+        const legs: MultiStoreLeg[] = [];
+        const feeOpts = { vehicleType: options?.vehicleType };
+
+        let pickupRaw = 0;
+        let includesPickupLeg = false;
+        let pickupFee = flatPickup;
+        if (isValidLatLng(courierPoint)) {
+            pickupRaw = await this.calculateDistance(courierPoint, first.point, options);
+            pickupFee = this.calculateDeliveryFee(pickupRaw, feeOpts);
+            includesPickupLeg = true;
+            legs.push({
+                kind: 'pickup',
+                from_label: 'Courier',
+                to_label: first.name,
+                to_merchant_id: first.id,
+                distance_km: round2(pickupRaw),
+                fee: pickupFee,
+            });
+        } else {
+            legs.push({
+                kind: 'pickup',
+                from_label: 'Courier',
+                to_label: first.name,
+                to_merchant_id: first.id,
+                distance_km: 0,
+                fee: pickupFee,
+            });
+        }
+
+        let interStoreDistanceKm = 0;
+        let interStoreFee = 0;
+        for (let i = 0; i < orderedStores.length - 1; i++) {
+            const from = orderedStores[i];
+            const to = orderedStores[i + 1];
+            const dist = await this.calculateDistance(from.point, to.point, options);
+            const legFee = this.calculateDeliveryFee(dist, feeOpts);
+            interStoreDistanceKm += dist;
+            interStoreFee += legFee;
+            legs.push({
+                kind: 'inter_store',
+                from_label: from.name,
+                to_label: to.name,
+                from_merchant_id: from.id,
+                to_merchant_id: to.id,
+                distance_km: round2(dist),
+                fee: legFee,
+            });
+        }
+
+        const dropoffRaw = await this.calculateDistance(last.point, customerPoint, options);
+        const dropoffFee = this.calculateDeliveryFee(dropoffRaw, feeOpts);
+        legs.push({
+            kind: 'dropoff',
+            from_label: last.name,
+            to_label: 'Customer',
+            from_merchant_id: last.id,
+            distance_km: round2(dropoffRaw),
+            fee: dropoffFee,
+        });
+
+        const fee = pickupFee + interStoreFee + dropoffFee;
+        const allocations = orderedStores.map((store) => ({ merchant_id: store.id, fee: 0 }));
+        const byId = new Map(allocations.map((row) => [row.merchant_id, row]));
+        // Pickup sticks to the first stop; each hop sticks to the destination store; dropoff to the last.
+        const firstAlloc = byId.get(first.id);
+        if (firstAlloc) firstAlloc.fee += pickupFee;
+        for (const leg of legs) {
+            if (leg.kind === 'inter_store' && leg.to_merchant_id) {
+                const row = byId.get(leg.to_merchant_id);
+                if (row) row.fee += leg.fee;
+            }
+        }
+        const lastAlloc = byId.get(last.id);
+        if (lastAlloc) lastAlloc.fee += dropoffFee;
+
+        return {
+            orderedStores,
+            legs,
+            pickupFee,
+            interStoreFee,
+            dropoffFee,
+            fee,
+            courierEarning: this.calculateCourierEarning(fee),
+            pickupDistanceKm: round2(pickupRaw),
+            interStoreDistanceKm: round2(interStoreDistanceKm),
+            dropoffDistanceKm: round2(dropoffRaw),
+            totalDistanceKm: round2(pickupRaw + interStoreDistanceKm + dropoffRaw),
+            includesPickupLeg,
+            usedPickupFlatFee: !includesPickupLeg,
+            pickupFlatFee: !includesPickupLeg ? flatPickup : 0,
+            allocations,
         };
     }
 

@@ -73,11 +73,15 @@ export class AdminOrdersController {
 
     async quoteDeliveryFee(req: Request, res: Response) {
         const body = req.body || {};
-        if (!body.merchant_id) {
-            return res.status(400).json({ success: false, message: 'merchant_id is required' });
+        const merchantIds = Array.isArray(body.merchant_ids)
+            ? body.merchant_ids.map((id: unknown) => String(id || '').trim()).filter(Boolean)
+            : [];
+        if (!body.merchant_id && merchantIds.length === 0) {
+            return res.status(400).json({ success: false, message: 'merchant_id or merchant_ids is required' });
         }
         const result = await service.quotePosDeliveryFee({
-            merchant_id: String(body.merchant_id),
+            merchant_id: body.merchant_id ? String(body.merchant_id) : undefined,
+            merchant_ids: merchantIds,
             address_id: body.address_id ? String(body.address_id) : undefined,
             delivery_address: body.delivery_address ? String(body.delivery_address) : undefined,
             delivery_lat: body.delivery_lat != null ? Number(body.delivery_lat) : undefined,
