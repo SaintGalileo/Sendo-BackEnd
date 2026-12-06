@@ -10,6 +10,7 @@ export type SettlementStage =
     | 'delivery'
     | 'customer_confirm'
     | 'admin_force'
+    | 'admin_deliver'
     | 'auto_sweep';
 
 export type PartySettlementResult = {

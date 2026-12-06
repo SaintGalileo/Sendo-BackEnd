@@ -105,20 +105,51 @@ router.get('/dashboard', dashboardCtrl.getOverview);
 router.get('/orders/counts', ordersCtrl.getCounts);
 router.get('/orders/unsettled', (req, res) => ordersCtrl.listUnsettled(req, res));
 router.get('/orders', ordersCtrl.listOrders);
+router.post('/orders', (req, res) => ordersCtrl.createOrder(req as any, res));
+router.post('/orders/quote-delivery-fee', (req, res) => ordersCtrl.quoteDeliveryFee(req, res));
 router.get('/orders/:id', ordersCtrl.getOrder);
 router.post('/orders/:id/cancel', ordersCtrl.cancelOrder);
-router.post('/orders/:id/force-complete', (req, res) => ordersCtrl.forceComplete(req, res));
+router.post('/orders/:id/force-complete', (req, res) => ordersCtrl.forceComplete(req as any, res));
+router.post('/orders/:id/accept', (req, res) => ordersCtrl.acceptOrder(req as any, res));
+router.post('/orders/:id/decline', (req, res) => ordersCtrl.declineOrder(req as any, res));
+router.post('/orders/:id/prepare', (req, res) => ordersCtrl.prepareOrder(req as any, res));
+router.post('/orders/:id/ready', (req, res) => ordersCtrl.readyOrder(req as any, res));
+router.post('/orders/:id/pickup', (req, res) => ordersCtrl.pickupOrder(req as any, res));
+router.post('/orders/:id/on-the-way', (req, res) => ordersCtrl.onTheWayOrder(req as any, res));
+router.post('/orders/:id/deliver', (req, res) => ordersCtrl.deliverOrder(req as any, res));
 
 // ── Users ──
 router.get('/users/overview', (req, res) => usersCtrl.getUsersOverview(req, res));
 router.get('/customers', usersCtrl.listCustomers);
+router.post('/customers', (req, res) => usersCtrl.createCustomer(req as any, res));
 router.get('/customers/:id', usersCtrl.getCustomer);
 router.put('/customers/:id', (req, res) => usersCtrl.updateCustomer(req as any, res));
+router.put('/customers/:id/status', (req, res) => usersCtrl.updateCustomerStatus(req as any, res));
+router.post('/customers/:id/verify-email', (req, res) => usersCtrl.markCustomerEmailVerified(req as any, res));
+router.post(
+    '/customers/:id/wallet/adjust',
+    requireSuperAdmin,
+    (req, res) => usersCtrl.adjustCustomerWallet(req as any, res),
+);
+router.get('/customers/:id/addresses', usersCtrl.listCustomerAddresses);
+router.post('/customers/:id/addresses', (req, res) => usersCtrl.createCustomerAddress(req as any, res));
+router.put('/customers/:id/addresses/:addressId', (req, res) =>
+    usersCtrl.updateCustomerAddress(req as any, res),
+);
+router.delete('/customers/:id/addresses/:addressId', (req, res) =>
+    usersCtrl.deleteCustomerAddress(req as any, res),
+);
+router.delete('/customers/:id/favorites/:storeId', (req, res) =>
+    usersCtrl.removeCustomerFavorite(req as any, res),
+);
 router.delete('/customers/:id', requireSuperAdmin, (req, res) => usersCtrl.deleteCustomer(req as any, res));
 router.get('/couriers', usersCtrl.listCouriers);
 router.post('/couriers', usersCtrl.createCourier);
 router.get('/couriers/:id', usersCtrl.getCourier);
 router.put('/couriers/:id', (req, res) => usersCtrl.updateCourier(req as any, res));
+router.put('/couriers/:id/status', (req, res) => usersCtrl.updateCourierStatus(req as any, res));
+router.put('/couriers/:id/payout-bank', (req, res) => usersCtrl.setCourierPayoutBank(req as any, res));
+router.post('/couriers/:id/payout-bank/reset', (req, res) => usersCtrl.resetCourierPayoutBank(req as any, res));
 router.delete('/couriers/:id', requireSuperAdmin, (req, res) => usersCtrl.deleteCourier(req as any, res));
 router.get('/merchants', usersCtrl.listMerchants);
 
@@ -150,7 +181,13 @@ router.get('/stores', storesCtrl.listStores);
 router.post('/stores', (req, res) => storesCtrl.createStore(req as any, res));
 router.post('/stores/bulk-import', storesCtrl.bulkCreateStores);
 router.get('/stores/:id', storesCtrl.getStore);
+router.get('/stores/:id/catalog', (req, res) => itemsCtrl.getStoreCatalog(req, res));
 router.get('/stores/:id/finance', (req, res) => storesCtrl.getStoreFinance(req, res));
+router.post('/stores/:id/payout-bank/resolve', (req, res) => storesCtrl.resolveStorePayoutAccount(req, res));
+router.put('/stores/:id/payout-bank', (req, res) => storesCtrl.setStorePayoutBank(req as any, res));
+router.post('/stores/:id/wallet/refresh-virtual-account', (req, res) =>
+    storesCtrl.refreshStoreVirtualAccount(req as any, res),
+);
 router.put('/stores/:id', (req, res) => storesCtrl.updateStore(req as any, res));
 router.put('/stores/:id/status', (req, res) => storesCtrl.updateStoreStatus(req as any, res));
 router.delete('/stores/:id', requireSuperAdmin, (req, res) => storesCtrl.deleteStore(req as any, res));
@@ -162,6 +199,8 @@ router.get('/dispatch/orders/available', dispatchCtrl.listAvailableOrders);
 router.get('/dispatch/orders/ongoing', dispatchCtrl.listOngoingOrders);
 router.get('/dispatch/orders/:orderId/recommended-couriers', dispatchCtrl.getRecommendedCouriers);
 router.post('/dispatch/orders/:orderId/assign', dispatchCtrl.assignCourier);
+router.post('/dispatch/orders/:orderId/unassign', dispatchCtrl.unassignCourier);
+router.post('/dispatch/orders/:orderId/reassign', dispatchCtrl.reassignCourier);
 
 // ── Payout bank changes (review queue) ──
 router.get('/bank-changes', bankChangeCtrl.list);
@@ -240,6 +279,10 @@ router.post('/items/bulk-import', itemsCtrl.bulkCreateItems);
 router.get('/items/:id', itemsCtrl.getItem);
 router.put('/items/:id', (req, res) => itemsCtrl.updateItem(req as any, res));
 router.delete('/items/:id', requireSuperAdmin, (req, res) => itemsCtrl.deleteItem(req as any, res));
+router.post('/items/:id/extra-groups', (req, res) => itemsCtrl.createExtraGroup(req as any, res));
+router.delete('/extra-groups/:id', (req, res) => itemsCtrl.deleteExtraGroup(req as any, res));
+router.post('/extra-groups/:groupId/options', (req, res) => itemsCtrl.addExtraOption(req as any, res));
+router.delete('/extra-options/:id', (req, res) => itemsCtrl.deleteExtraOption(req as any, res));
 
 // ── Attributes ──
 router.get('/attributes', attributesCtrl.listAttributes);
@@ -284,6 +327,7 @@ router.delete('/flash-sales/:id', flashSalesCtrl.delete);
 // ── Banners ──
 router.get('/banners', bannersCtrl.list);
 router.get('/reviews', reviewsCtrl.list);
+router.delete('/reviews/:id', (req, res) => reviewsCtrl.deleteReview(req as any, res));
 router.get('/banners/:id', bannersCtrl.get);
 router.post('/banners', bannersCtrl.create);
 router.put('/banners/:id', bannersCtrl.update);
@@ -348,7 +392,8 @@ router.delete('/zones/:id', requireSuperAdmin, zonesCtrl.deleteZone);
 
 // ── Delivery ──
 router.get('/delivery/configuration', deliveryCtrl.getDeliveryConfig);
-router.put('/delivery/configuration', requireSuperAdmin, deliveryCtrl.updateDeliveryConfig);
+// Any signed-in admin may adjust delivery fees (including pickup-leg flat fallback).
+router.put('/delivery/configuration', deliveryCtrl.updateDeliveryConfig);
 router.get('/delivery/effective-pricing', deliveryCtrl.getEffectivePricing);
 router.get('/delivery/vehicle-categories', deliveryCtrl.getVehicleCategories);
 router.put('/delivery/vehicle-categories/:id', deliveryCtrl.updateVehicleCategory);

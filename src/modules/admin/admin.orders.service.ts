@@ -4,6 +4,15 @@ import { orderSettlementService } from '../orders/settlement.service';
 import { SocketService } from '../notifications/socket.service';
 import { OrderStatus } from '../../common/constants/orderStatus';
 import { AuditActor, writeAuditLog } from './admin.audit';
+import { OrdersService } from '../orders/orders.service';
+import { NotificationsService } from '../notifications/notifications.service';
+
+const ordersService = new OrdersService();
+const notificationsService = new NotificationsService();
+const socketService = SocketService.getInstance();
+
+const UUID_RE =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export interface OrderFilters {
     status?: string;
@@ -336,5 +345,441 @@ export class AdminOrdersService {
             message: 'Order marked delivered and settled',
             data: { orderId: id, previousStatus: beforeStatus, settlement },
         };
+    }
+
+    private async resolveOrderRow(orderKey: string) {
+        const byColumn = UUID_RE.test(orderKey) ? 'id' : 'order_number';
+        const { data, error } = await supabase
+            .from('orders')
+            .select('*')
+            .eq(byColumn, orderKey)
+            .single();
+        if (error || !data) {
+            return { success: false as const, message: 'Order not found', data: null };
+        }
+        return { success: true as const, data };
+    }
+
+    private async logOrderAction(
+        order: { id: string; order_number?: string | null; status?: string | null },
+        action: string,
+        actor: AuditActor,
+        reason: string,
+        before: Record<string, unknown>,
+        after: Record<string, unknown>,
+    ) {
+        await writeAuditLog({
+            action: 'update',
+            entityType: 'order',
+            entityId: order.id,
+            entityLabel: order.order_number || order.id,
+            reason: `${action}: ${reason}`,
+            before,
+            after,
+            actor,
+        }).catch(() => {});
+    }
+
+    async quotePosDeliveryFee(input: {
+        merchant_id: string;
+        address_id?: string;
+        delivery_lat?: number;
+        delivery_lng?: number;
+        courier_id?: string;
+    }) {
+        try {
+            const { data: merchant, error: mErr } = await supabase
+                .from('merchants')
+                .select('id, latitude, longitude, name')
+                .eq('id', input.merchant_id)
+                .single();
+            if (mErr || !merchant) return { success: false, message: 'Merchant not found', data: null };
+
+            const merchantPoint = {
+                lat: Number(merchant.latitude),
+                lng: Number(merchant.longitude),
+            };
+            if (!Number.isFinite(merchantPoint.lat) || !Number.isFinite(merchantPoint.lng)) {
+                return { success: false, message: 'Merchant has no map coordinates on file', data: null };
+            }
+
+            let customerPoint: { lat: number; lng: number } | null = null;
+            let addressLabel: string | null = null;
+            if (input.address_id) {
+                const { data: address, error: aErr } = await supabase
+                    .from('addresses')
+                    .select('address, latitude, longitude')
+                    .eq('id', input.address_id)
+                    .single();
+                if (aErr || !address) return { success: false, message: 'Address not found', data: null };
+                customerPoint = { lat: Number(address.latitude), lng: Number(address.longitude) };
+                addressLabel = address.address;
+            } else if (input.delivery_lat != null && input.delivery_lng != null) {
+                customerPoint = { lat: Number(input.delivery_lat), lng: Number(input.delivery_lng) };
+            }
+            if (
+                !customerPoint ||
+                !Number.isFinite(customerPoint.lat) ||
+                !Number.isFinite(customerPoint.lng)
+            ) {
+                return {
+                    success: false,
+                    message: 'Customer location is required (saved address or lat/lng)',
+                    data: null,
+                };
+            }
+
+            let courierPoint: { lat: number; lng: number } | null = null;
+            if (input.courier_id) {
+                const { data: loc } = await supabase
+                    .from('courier_locations')
+                    .select('lat, lng, updated_at')
+                    .eq('courier_id', input.courier_id)
+                    .maybeSingle();
+                if (loc && Number.isFinite(Number(loc.lat)) && Number.isFinite(Number(loc.lng))) {
+                    courierPoint = { lat: Number(loc.lat), lng: Number(loc.lng) };
+                }
+            }
+
+            const { locationService } = await import('../orders/location.service');
+            const trip = await (locationService as any).calculateTwoLegTrip(
+                courierPoint,
+                merchantPoint,
+                customerPoint,
+            );
+            return {
+                success: true,
+                data: {
+                    // Full delivery fee = pickup leg + dropoff leg (already summed).
+                    fee: trip.fee,
+                    pickup_fee: trip.pickupFee,
+                    dropoff_fee: trip.dropoffFee,
+                    courier_earning: trip.courierEarning,
+                    pickup_distance_km: trip.pickupDistanceKm,
+                    dropoff_distance_km: trip.dropoffDistanceKm,
+                    total_distance_km: trip.totalDistanceKm,
+                    includes_courier_pickup: trip.includesPickupLeg,
+                    used_pickup_flat_fee: Boolean(trip.usedPickupFlatFee),
+                    // Flat amount is ONLY the courier→store leg when GPS is missing.
+                    pickup_flat_fee: trip.pickupFlatFee || 0,
+                    address_label: addressLabel,
+                    merchant_name: merchant.name,
+                },
+            };
+        } catch (e: any) {
+            return { success: false, message: e?.message || 'Could not quote delivery fee', data: null };
+        }
+    }
+
+    async createPosOrder(
+        input: {
+            customer_id?: string | null;
+            guest_name?: string | null;
+            merchant_id: string;
+            line_items: Array<{ product_id: string; quantity: number; extras?: unknown[] }>;
+            fulfillment_type: 'pickup' | 'delivery';
+            address_id?: string;
+            delivery_address?: string;
+            delivery_lat?: number;
+            delivery_lng?: number;
+            delivery_fee?: number;
+            payment_method: 'cash' | 'wallet';
+            notes?: string;
+        },
+        actor?: AuditActor,
+        reason?: string,
+    ) {
+        try {
+            const customerId = input.customer_id ? String(input.customer_id).trim() : '';
+            const guestName = input.guest_name ? String(input.guest_name).trim() : '';
+            if (!customerId && !guestName) {
+                return { success: false, message: 'Select a customer or enter a one-off guest name', data: null };
+            }
+            const paymentMethod = input.payment_method === 'wallet' ? 'wallet' : 'cash';
+            if (!customerId && paymentMethod === 'wallet') {
+                return { success: false, message: 'One-off guests can only pay cash on delivery', data: null };
+            }
+            const order = await ordersService.createOrder(customerId || null, {
+                merchantId: input.merchant_id,
+                lineItems: input.line_items,
+                fulfillmentType: input.fulfillment_type,
+                addressId: input.address_id,
+                deliveryAddress: input.delivery_address,
+                delivery_lat: input.delivery_lat,
+                delivery_lng: input.delivery_lng,
+                deliveryFeeOverride: input.delivery_fee,
+                paymentMethod,
+                guestName: guestName || undefined,
+                notes: input.notes,
+                skipAutoCancel: true,
+            });
+            if (actor && reason) {
+                await this.logOrderAction(
+                    order,
+                    'Admin POS order created',
+                    actor,
+                    reason,
+                    {},
+                    {
+                        status: order.status,
+                        merchant_id: input.merchant_id,
+                        consumer_id: customerId || null,
+                        guest_name: guestName || null,
+                    },
+                );
+            }
+            const detail = await this.getOrder(order.id);
+            return detail;
+        } catch (e: any) {
+            return { success: false, message: e?.message || 'Could not create order', data: null };
+        }
+    }
+
+    async acceptOrderAdmin(orderKey: string, actor: AuditActor, reason: string) {
+        const resolved = await this.resolveOrderRow(orderKey);
+        if (!resolved.success) return resolved;
+        const before = { status: resolved.data.status };
+        try {
+            await ordersService.acceptOrder(resolved.data.merchant_id, resolved.data.id);
+            await this.logOrderAction(resolved.data, 'Accept order', actor, reason, before, {
+                status: OrderStatus.ACCEPTED,
+            });
+            return this.getOrder(resolved.data.id);
+        } catch (e: any) {
+            return { success: false, message: e?.message || 'Accept failed', data: null };
+        }
+    }
+
+    async declineOrderAdmin(orderKey: string, actor: AuditActor, reason: string, declineReason?: string) {
+        const resolved = await this.resolveOrderRow(orderKey);
+        if (!resolved.success) return resolved;
+        const before = { status: resolved.data.status };
+        try {
+            await ordersService.declineOrder(
+                resolved.data.merchant_id,
+                resolved.data.id,
+                declineReason || reason,
+            );
+            await this.logOrderAction(resolved.data, 'Decline order', actor, reason, before, {
+                status: OrderStatus.CANCELLED,
+                decline_reason: declineReason || reason,
+            });
+            return this.getOrder(resolved.data.id);
+        } catch (e: any) {
+            return { success: false, message: e?.message || 'Decline failed', data: null };
+        }
+    }
+
+    async prepareOrderAdmin(orderKey: string, actor: AuditActor, reason: string) {
+        const resolved = await this.resolveOrderRow(orderKey);
+        if (!resolved.success) return resolved;
+        const before = { status: resolved.data.status };
+        try {
+            await ordersService.updateOrderStatus(
+                resolved.data.merchant_id,
+                resolved.data.id,
+                OrderStatus.PREPARING,
+            );
+            await this.logOrderAction(resolved.data, 'Prepare order', actor, reason, before, {
+                status: OrderStatus.PREPARING,
+            });
+            return this.getOrder(resolved.data.id);
+        } catch (e: any) {
+            return { success: false, message: e?.message || 'Prepare failed', data: null };
+        }
+    }
+
+    async readyOrderAdmin(orderKey: string, actor: AuditActor, reason: string) {
+        const resolved = await this.resolveOrderRow(orderKey);
+        if (!resolved.success) return resolved;
+        const before = { status: resolved.data.status };
+        try {
+            await ordersService.updateOrderStatus(
+                resolved.data.merchant_id,
+                resolved.data.id,
+                OrderStatus.READY_FOR_PICKUP,
+            );
+            await this.logOrderAction(resolved.data, 'Mark ready', actor, reason, before, {
+                status: OrderStatus.READY_FOR_PICKUP,
+            });
+            return this.getOrder(resolved.data.id);
+        } catch (e: any) {
+            return { success: false, message: e?.message || 'Ready failed', data: null };
+        }
+    }
+
+    async pickupOrderAdmin(
+        orderKey: string,
+        actor: AuditActor,
+        reason: string,
+        body: { code?: string; evidence_url?: string },
+    ) {
+        const resolved = await this.resolveOrderRow(orderKey);
+        if (!resolved.success) return resolved;
+        const orderId = resolved.data.id;
+        const merchantId = resolved.data.merchant_id;
+
+        if (String(resolved.data.fulfillment_type || 'delivery') === 'pickup') {
+            return {
+                success: false,
+                message: 'Pickup handover to courier does not apply to store pickup orders',
+                data: null,
+            };
+        }
+
+        const code = body.code;
+        if (resolved.data.driver_pickup_code) {
+            const expectedCode = String(resolved.data.driver_pickup_code).trim();
+            const providedCode = code != null ? String(code).trim() : '';
+            if (!providedCode || providedCode !== expectedCode) {
+                return {
+                    success: false,
+                    message: 'Invalid rider claim code. Please check the 4-digit code.',
+                    data: null,
+                };
+            }
+        }
+
+        const evidenceUrl = body.evidence_url ? String(body.evidence_url).trim() : '';
+        const updatePayload: Record<string, unknown> = { status: OrderStatus.PICKED_UP };
+        if (evidenceUrl) updatePayload.merchant_handover_image = evidenceUrl;
+
+        const before = { status: resolved.data.status };
+        let { error: updateError } = await supabase
+            .from('orders')
+            .update(updatePayload)
+            .eq('id', orderId)
+            .eq('merchant_id', merchantId);
+
+        if (updateError?.message?.includes('merchant_handover_image')) {
+            const retry = await supabase
+                .from('orders')
+                .update({ status: OrderStatus.PICKED_UP })
+                .eq('id', orderId)
+                .eq('merchant_id', merchantId);
+            updateError = retry.error;
+        }
+        if (updateError) {
+            return { success: false, message: updateError.message, data: null };
+        }
+
+        if (evidenceUrl) {
+            try {
+                await supabase.from('order_evidence').insert({
+                    order_id: orderId,
+                    stage: 'merchant_handover_courier',
+                    actor_type: 'admin',
+                    actor_id: actor.id,
+                    image_url: evidenceUrl,
+                    notes: reason,
+                    metadata: { courier_id: resolved.data.courier_id, timestamp: new Date().toISOString() },
+                });
+            } catch {
+                // optional evidence row
+            }
+        }
+
+        const detail = await this.getOrder(orderId);
+        const row = (detail.data || resolved.data) as any;
+        socketService.emitToUser(row.consumer_id, 'order_status_changed', row);
+        if (row.courier_id) socketService.emitToCourier(row.courier_id, 'order_status_changed', row);
+
+        await this.logOrderAction(resolved.data, 'Courier pickup', actor, reason, before, {
+            status: OrderStatus.PICKED_UP,
+        });
+        return detail;
+    }
+
+    async onTheWayOrderAdmin(orderKey: string, actor: AuditActor, reason: string) {
+        const resolved = await this.resolveOrderRow(orderKey);
+        if (!resolved.success) return resolved;
+        if (String(resolved.data.fulfillment_type || 'delivery') === 'pickup') {
+            return { success: false, message: 'On-the-way does not apply to pickup orders', data: null };
+        }
+        const before = { status: resolved.data.status };
+        const { error } = await supabase
+            .from('orders')
+            .update({ status: OrderStatus.ON_THE_WAY })
+            .eq('id', resolved.data.id);
+        if (error) return { success: false, message: error.message, data: null };
+
+        const detail = await this.getOrder(resolved.data.id);
+        const row = detail.data as any;
+        if (row?.consumer_id) {
+            socketService.emitToUser(row.consumer_id, 'order_status_changed', row);
+            await notificationsService
+                .sendPushNotification(
+                    row.consumer_id,
+                    'Order on the way!',
+                    'Your courier is nearby and will arrive shortly.',
+                    { orderId: row.id, status: OrderStatus.ON_THE_WAY, type: 'order_status_update' },
+                )
+                .catch(() => {});
+        }
+        await this.logOrderAction(resolved.data, 'On the way', actor, reason, before, {
+            status: OrderStatus.ON_THE_WAY,
+        });
+        return detail;
+    }
+
+    async deliverOrderAdmin(
+        orderKey: string,
+        actor: AuditActor,
+        reason: string,
+        body: { code?: string; evidence_url?: string },
+    ) {
+        const resolved = await this.resolveOrderRow(orderKey);
+        if (!resolved.success) return resolved;
+        const isPickup = String(resolved.data.fulfillment_type || 'delivery') === 'pickup';
+        const before = { status: resolved.data.status };
+
+        try {
+            if (isPickup) {
+                await ordersService.updateOrderStatus(
+                    resolved.data.merchant_id,
+                    resolved.data.id,
+                    OrderStatus.DELIVERED,
+                    body.code,
+                );
+            } else {
+                const verificationCode = body.code;
+                if (resolved.data.delivery_code) {
+                    const expected = String(resolved.data.delivery_code).trim();
+                    const provided = verificationCode != null ? String(verificationCode).trim() : '';
+                    if (!provided || provided !== expected) {
+                        if (!body.evidence_url) {
+                            return {
+                                success: false,
+                                message: 'Invalid delivery code. Provide the customer PIN or proof.',
+                                data: null,
+                            };
+                        }
+                    }
+                }
+                await supabase
+                    .from('orders')
+                    .update({
+                        status: OrderStatus.DELIVERED,
+                        ...(body.evidence_url ? { courier_delivery_image: body.evidence_url } : {}),
+                        delivery_proof_method: 'admin',
+                    })
+                    .eq('id', resolved.data.id);
+
+                await orderSettlementService.settleOrder(resolved.data.id, {
+                    stage: 'admin_deliver',
+                    order: resolved.data,
+                });
+            }
+
+            const detail = await this.getOrder(resolved.data.id);
+            const row = detail.data as any;
+            if (row?.consumer_id) socketService.emitToUser(row.consumer_id, 'order_status_changed', row);
+            await this.logOrderAction(resolved.data, 'Deliver order', actor, reason, before, {
+                status: OrderStatus.DELIVERED,
+            });
+            return detail;
+        } catch (e: any) {
+            return { success: false, message: e?.message || 'Deliver failed', data: null };
+        }
     }
 }

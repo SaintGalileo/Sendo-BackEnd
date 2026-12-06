@@ -6,6 +6,8 @@ export type PricingConfig = {
     maxFee: number | null;
     /** Courier's share of the fee, 0 to 1. */
     courierShare: number;
+    /** Flat ₦ for courier→store when live courier GPS is unavailable. */
+    pickupLegFlatFee: number;
 };
 
 export type VehiclePricing = { name: string; baseFee: number; perKmCharge: number };
@@ -18,6 +20,7 @@ export const DEFAULT_PRICING: PricingConfig = {
     minFee: 0,
     maxFee: null,
     courierShare: 0.8,
+    pickupLegFlatFee: 1000,
 };
 
 function positive(value: unknown): number | null {
@@ -52,7 +55,9 @@ export function sanitizePricingConfig(row: Record<string, unknown> | null | unde
         Number.isFinite(commission) && commission > 0 && commission <= 100
             ? commission / 100
             : DEFAULT_PRICING.courierShare;
-    return { baseFee, baseDistanceKm, perKmCharge, minFee, maxFee, courierShare };
+    const pickupLegFlatFee =
+        nonNegative(row.pickup_leg_flat_fee) ?? DEFAULT_PRICING.pickupLegFlatFee;
+    return { baseFee, baseDistanceKm, perKmCharge, minFee, maxFee, courierShare, pickupLegFlatFee };
 }
 
 /** Distance-based fee: the base fee covers the base distance, then a per-km rate, rounded to the nearest 100. */
@@ -89,6 +94,7 @@ export function validateDeliveryConfigUpdate(
         { key: 'courier_commission_percent', label: 'Courier commission', min: 1, max: 100 },
         { key: 'surge_multiplier', label: 'Surge multiplier', min: 1, max: 10 },
         { key: 'surge_flat_fee', label: 'Surge flat fee', min: 0 },
+        { key: 'pickup_leg_flat_fee', label: 'Pickup leg flat fee', min: 0 },
     ];
     const values: Record<string, number | boolean | string> = {};
     for (const rule of numeric) {

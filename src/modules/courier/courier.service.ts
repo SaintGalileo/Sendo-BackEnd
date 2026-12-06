@@ -25,6 +25,7 @@ type CachedOrderPricing = {
 };
 
 import { MAX_ACTIVE_COURIER_ORDERS } from '../../common/constants/dispatch';
+import { courierAssignmentBlockedMessage } from '../../common/utils/courierStatus';
 import { bankChangeService } from '../admin/bankChange.service';
 export { MAX_ACTIVE_COURIER_ORDERS };
 
@@ -423,6 +424,10 @@ export class CourierService {
 
     async acceptOrder(userId: string, orderId: string, coords?: { lat?: unknown; lng?: unknown }) {
         const profile = await this.getProfile(userId);
+        const blocked = courierAssignmentBlockedMessage(
+            (profile as any).verification_status ?? (profile as any).status,
+        );
+        if (blocked) throw new Error(blocked);
         const activeCount = await this.getActiveOrderCount(profile.id);
         if (activeCount >= MAX_ACTIVE_COURIER_ORDERS) {
             throw new Error(

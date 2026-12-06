@@ -30,7 +30,7 @@ describe('weekly_reports: owner access', () => {
     await asUser(db, 'uyo');
     const res = await db.query<{ id: string; version: number; status: string; submitted_at: string | null; city: string }>(
       `INSERT INTO public.weekly_reports
-         (user_id, week_start_date, couriers_verified, instagram_post_count, instagram_links, slowed_progress)
+         (user_id, week_start_date, couriers_verified, social_media_post_count, social_media_links, slowed_progress)
        VALUES ($1, $2, 12, 2, ARRAY['https://www.instagram.com/p/abc123/'], 'Rain delayed visits')
        RETURNING id, version, status, submitted_at, city`,
       [USERS.uyo, WEEK],

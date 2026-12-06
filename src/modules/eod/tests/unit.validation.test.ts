@@ -98,10 +98,10 @@ describe('daily pulse validation (Engineer)', () => {
 describe('weekly report validation', () => {
   it('turns blank weekly text into null (not entered), and blank counts into null', () => {
     const value = expectOk(
-      validateWith(cityAdminWeeklySchema, { slowed_progress: '  ', instagram_post_count: '' }),
+      validateWith(cityAdminWeeklySchema, { slowed_progress: '  ', social_media_post_count: '' }),
     );
     expect(value.slowed_progress).toBeNull();
-    expect(value.instagram_post_count).toBeNull();
+    expect(value.social_media_post_count).toBeNull();
     expect(value.what_i_tried).toBeNull();
     expect(value.what_worked).toBeNull();
     expect(value.what_did_not_work).toBeNull();
@@ -139,10 +139,10 @@ describe('weekly report validation', () => {
   });
 
   it('accepts only http and https links and caps the number of links', () => {
-    expectFail(validateWith(cityAdminWeeklySchema, { instagram_links: ['javascript:alert(1)'] }));
-    expectFail(validateWith(cityAdminWeeklySchema, { instagram_links: Array(51).fill('https://example.com/p') }));
-    const ok = expectOk(validateWith(cityAdminWeeklySchema, { instagram_links: ['https://www.instagram.com/p/abc'] }));
-    expect(ok.instagram_links).toEqual(['https://www.instagram.com/p/abc']);
+    expectFail(validateWith(cityAdminWeeklySchema, { social_media_links: ['javascript:alert(1)'] }));
+    expectFail(validateWith(cityAdminWeeklySchema, { social_media_links: Array(51).fill('https://example.com/p') }));
+    const ok = expectOk(validateWith(cityAdminWeeklySchema, { social_media_links: ['https://www.instagram.com/p/abc'] }));
+    expect(ok.social_media_links).toEqual(['https://www.instagram.com/p/abc']);
   });
 
   it('rejects an unknown status and a non-integer version', () => {

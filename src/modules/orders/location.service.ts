@@ -29,9 +29,16 @@ export type TwoLegPricing = {
     pickupDistanceKm: number;
     dropoffDistanceKm: number;
     totalDistanceKm: number;
+    /** Courier→store leg amount (distance-priced or flat fallback). */
+    pickupFee: number;
+    /** Store→customer leg amount (always distance-priced). */
+    dropoffFee: number;
+    /** Full delivery fee = pickupFee + dropoffFee (then max-capped). */
     fee: number;
     courierEarning: number;
     includesPickupLeg: boolean;
+    usedPickupFlatFee?: boolean;
+    pickupFlatFee?: number;
 };
 
 export type RankedCourierCandidate = {
@@ -233,8 +240,10 @@ export class LocationService {
     }
 
     /**
-     * Calculates two-leg delivery pricing (courier -> merchant + merchant -> customer).
-     * When no courier location is available, computes the merchant -> customer leg only.
+     * Two-leg delivery pricing. Full fee = pickup (courier→store) + dropoff (store→customer).
+     * Pickup uses live courier GPS when available; otherwise a flat fallback
+     * (`delivery_config.pickup_leg_flat_fee`, default ₦1000) — that flat amount is ONLY the
+     * pickup leg, never the whole delivery fee.
      */
     async calculateTwoLegTrip(
         courierPoint: LatLng | null,
@@ -257,17 +266,28 @@ export class LocationService {
             dropoffRaw = await this.calculateDistance(merchantPoint, customerPoint, options);
         }
 
-        const totalRaw = pickupRaw + dropoffRaw;
-        const fee = this.calculateDeliveryFee(totalRaw, { vehicleType: options?.vehicleType });
+        const flatPickup = Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0);
+        const dropoffFee = this.calculateDeliveryFee(dropoffRaw, { vehicleType: options?.vehicleType });
+        const pickupFee = includesPickupLeg
+            ? this.calculateDeliveryFee(pickupRaw, { vehicleType: options?.vehicleType })
+            : flatPickup;
+
+        let fee = pickupFee + dropoffFee;
+        if (this.pricing.maxFee !== null && fee > this.pricing.maxFee) fee = this.pricing.maxFee;
+
         const courierEarning = this.calculateCourierEarning(fee);
 
         return {
             pickupDistanceKm: round2(pickupRaw),
             dropoffDistanceKm: round2(dropoffRaw),
-            totalDistanceKm: round2(totalRaw),
+            totalDistanceKm: round2(pickupRaw + dropoffRaw),
+            pickupFee,
+            dropoffFee,
             fee,
             courierEarning,
             includesPickupLeg,
+            usedPickupFlatFee: !includesPickupLeg,
+            pickupFlatFee: !includesPickupLeg ? flatPickup : 0,
         };
     }
 
@@ -348,9 +368,10 @@ export class LocationService {
         const [couriersRes, activeOrdersRes, rejectionsRes] = await Promise.all([
             supabase
                 .from('couriers')
-                .select('id, user_id, name, vehicle_type, is_online, rating')
+                .select('id, user_id, name, vehicle_type, is_online, rating, status')
                 .in('id', candidateIds)
-                .eq('is_online', true),
+                .eq('is_online', true)
+                .eq('verification_status', 'verified'),
             supabase
                 .from('orders')
                 .select('courier_id')

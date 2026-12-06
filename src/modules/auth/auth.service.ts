@@ -165,6 +165,10 @@ export class AuthService {
             };
         }
 
+        if (userData.is_suspended) {
+            return { success: false, message: 'This account has been suspended. Contact support for help.' };
+        }
+
         // Calculate all active roles
         const roles = ['consumer']; 
         if (merchants.length > 0) roles.push('merchant');
