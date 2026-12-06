@@ -79,6 +79,7 @@ export class AdminOrdersController {
         const result = await service.quotePosDeliveryFee({
             merchant_id: String(body.merchant_id),
             address_id: body.address_id ? String(body.address_id) : undefined,
+            delivery_address: body.delivery_address ? String(body.delivery_address) : undefined,
             delivery_lat: body.delivery_lat != null ? Number(body.delivery_lat) : undefined,
             delivery_lng: body.delivery_lng != null ? Number(body.delivery_lng) : undefined,
             courier_id: body.courier_id ? String(body.courier_id) : undefined,
