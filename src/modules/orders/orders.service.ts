@@ -261,7 +261,7 @@ export class OrdersService {
                 usedCachedQuote = true;
             } else {
                 if (quoteCacheKey) this.deliveryQuoteCache.delete(quoteCacheKey);
-                deliveryEstimate = await this.getDeliveryFeeEstimate(merchantId, data.addressId, userId);
+                deliveryEstimate = await this.getDeliveryFeeEstimate(merchantId, data.addressId, userId ?? undefined);
             }
 
             deliveryFee = deliveryEstimate.fee;
@@ -455,6 +455,7 @@ export class OrdersService {
 
         // 2. Debit wallet if applicable
         if (effectiveMethod === 'wallet') {
+            if (!userId) throw new Error('Wallet payment requires a customer account');
             await walletService.debit(userId, totalAmount, order.id);
         }
 
@@ -465,7 +466,7 @@ export class OrdersService {
         if (itemsError) throw new Error(itemsError.message);
 
         // 4. Clear cart (consumer checkout only)
-        if (!explicitLines) {
+        if (!explicitLines && userId) {
             await cartService.clearCart(userId);
         }
 
