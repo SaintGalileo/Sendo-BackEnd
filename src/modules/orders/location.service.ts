@@ -272,8 +272,10 @@ export class LocationService {
             ? this.calculateDeliveryFee(pickupRaw, { vehicleType: options?.vehicleType })
             : flatPickup;
 
-        let fee = pickupFee + dropoffFee;
-        if (this.pricing.maxFee !== null && fee > this.pricing.maxFee) fee = this.pricing.maxFee;
+        // Distance legs are already max-capped in computeDeliveryFee. Do not re-cap the
+        // combined total — that made flat pickup (₦1000) + maxed dropoff (₦10000) display
+        // as ₦10000 and silently drop the pickup leg.
+        const fee = pickupFee + dropoffFee;
 
         const courierEarning = this.calculateCourierEarning(fee);
 

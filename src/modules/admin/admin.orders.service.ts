@@ -383,6 +383,7 @@ export class AdminOrdersService {
     async quotePosDeliveryFee(input: {
         merchant_id: string;
         address_id?: string;
+        delivery_address?: string;
         delivery_lat?: number;
         delivery_lng?: number;
         courier_id?: string;
@@ -395,16 +396,20 @@ export class AdminOrdersService {
                 .single();
             if (mErr || !merchant) return { success: false, message: 'Merchant not found', data: null };
 
-            const merchantPoint = {
-                lat: Number(merchant.latitude),
-                lng: Number(merchant.longitude),
-            };
-            if (!Number.isFinite(merchantPoint.lat) || !Number.isFinite(merchantPoint.lng)) {
+            const { locationService, parseLatLng } = await import('../orders/location.service');
+
+            const merchantPoint = parseLatLng(merchant.latitude, merchant.longitude);
+            if (!merchantPoint) {
                 return { success: false, message: 'Merchant has no map coordinates on file', data: null };
             }
 
             let customerPoint: { lat: number; lng: number } | null = null;
-            let addressLabel: string | null = null;
+            let addressLabel: string | null = input.delivery_address?.trim() || null;
+            // Prefer explicit dropoff pin from POS/map — never trust null/0,0 address rows.
+            const explicitDropoff = parseLatLng(input.delivery_lat, input.delivery_lng);
+            if (explicitDropoff) {
+                customerPoint = explicitDropoff;
+            }
             if (input.address_id) {
                 const { data: address, error: aErr } = await supabase
                     .from('addresses')
@@ -412,19 +417,15 @@ export class AdminOrdersService {
                     .eq('id', input.address_id)
                     .single();
                 if (aErr || !address) return { success: false, message: 'Address not found', data: null };
-                customerPoint = { lat: Number(address.latitude), lng: Number(address.longitude) };
-                addressLabel = address.address;
-            } else if (input.delivery_lat != null && input.delivery_lng != null) {
-                customerPoint = { lat: Number(input.delivery_lat), lng: Number(input.delivery_lng) };
+                if (!addressLabel) addressLabel = address.address;
+                if (!customerPoint) {
+                    customerPoint = parseLatLng(address.latitude, address.longitude);
+                }
             }
-            if (
-                !customerPoint ||
-                !Number.isFinite(customerPoint.lat) ||
-                !Number.isFinite(customerPoint.lng)
-            ) {
+            if (!customerPoint) {
                 return {
                     success: false,
-                    message: 'Customer location is required (saved address or lat/lng)',
+                    message: 'Customer location is required — set a delivery address and map pin',
                     data: null,
                 };
             }
@@ -436,13 +437,10 @@ export class AdminOrdersService {
                     .select('lat, lng, updated_at')
                     .eq('courier_id', input.courier_id)
                     .maybeSingle();
-                if (loc && Number.isFinite(Number(loc.lat)) && Number.isFinite(Number(loc.lng))) {
-                    courierPoint = { lat: Number(loc.lat), lng: Number(loc.lng) };
-                }
+                courierPoint = parseLatLng(loc?.lat, loc?.lng);
             }
 
-            const { locationService } = await import('../orders/location.service');
-            const trip = await (locationService as any).calculateTwoLegTrip(
+            const trip = await locationService.calculateTwoLegTrip(
                 courierPoint,
                 merchantPoint,
                 customerPoint,
