@@ -37,22 +37,33 @@ export const isMerchantAvailable = (merchant: any): boolean => {
     // 3. Operating Hours Check
     if (!merchant.opening_time || !merchant.closing_time) return true; // Assume 24/7 if not set
 
-    // Normalize time format to HH:mm:ss for comparison
-    const normalizeTime = (timeStr: string) => {
-        const parts = timeStr.split(':');
-        if (parts.length === 2) return `${timeStr.padStart(5, '0')}:00`;
-        return timeStr.padStart(8, '0');
+    const parseTimeToSeconds = (raw: string): number | null => {
+        const s = String(raw || '').trim();
+        const ampm = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)$/i);
+        if (ampm) {
+            let h = parseInt(ampm[1], 10);
+            const m = parseInt(ampm[2], 10);
+            const sec = parseInt(ampm[3] || '0', 10);
+            const mer = ampm[4].toUpperCase();
+            if (mer === 'PM' && h < 12) h += 12;
+            if (mer === 'AM' && h === 12) h = 0;
+            return h * 3600 + m * 60 + sec;
+        }
+        const parts = s.split(':').map((p) => parseInt(p, 10));
+        if (isNaN(parts[0])) return null;
+        return (parts[0] || 0) * 3600 + (parts[1] || 0) * 60 + (parts[2] || 0);
     };
 
-    const pad2 = (n: number) => String(n).padStart(2, '0');
-    const currentTimeString = `${pad2(watNow.getUTCHours())}:${pad2(watNow.getUTCMinutes())}:${pad2(watNow.getUTCSeconds())}`;
-    const openingTime = normalizeTime(merchant.opening_time);
-    const closingTime = normalizeTime(merchant.closing_time);
+    const currentSeconds =
+        watNow.getUTCHours() * 3600 + watNow.getUTCMinutes() * 60 + watNow.getUTCSeconds();
+    const openSec = parseTimeToSeconds(merchant.opening_time);
+    const closeSec = parseTimeToSeconds(merchant.closing_time);
+    if (openSec === null || closeSec === null) return true;
 
     // Handle overnight hours (e.g., Opening 22:00 to Closing 04:00)
-    if (openingTime > closingTime) {
-        return currentTimeString >= openingTime || currentTimeString < closingTime;
+    if (openSec > closeSec) {
+        return currentSeconds >= openSec || currentSeconds < closeSec;
     }
 
-    return currentTimeString >= openingTime && currentTimeString < closingTime;
+    return currentSeconds >= openSec && currentSeconds < closeSec;
 };

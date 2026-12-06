@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { supabase } from '../../config/supabase';
 import { isMerchantAvailable } from '../../common/utils/helpers';
 import {
+    DEFAULT_MAX_MARKET_RADIUS_KM,
     DEFAULT_MERCHANT_DELIVERY_RADIUS_KM,
     haversineDistanceKm,
     resolveMerchantDeliveryRadiusKm,
@@ -135,6 +136,18 @@ function applyTypeFilter(query: any, type?: string) {
     return query.or(`${catFilter},${typeFilter}`);
 }
 
+function matchesStoreType(store: any, type?: string): boolean {
+    if (!type || type === 'all') return true;
+    const clean = type.toLowerCase().trim();
+    const allowed = new Set((TYPE_ALIAS_MAP[clean] || [clean]).map((t) => t.toLowerCase()));
+    const primaryType = String(store?.type || '').toLowerCase().trim();
+    if (primaryType && allowed.has(primaryType)) return true;
+    if (Array.isArray(store?.categories)) {
+        return store.categories.some((c: unknown) => allowed.has(String(c || '').toLowerCase().trim()));
+    }
+    return false;
+}
+
 function sanitizePublicStore(store: any) {
     if (!store || typeof store !== 'object') return store;
     const {
@@ -158,13 +171,26 @@ function annotateAvailability(stores: any[]) {
     }));
 }
 
+function normalizeRegionName(val?: unknown): string {
+    return String(val || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+state$/i, '')
+        .trim();
+}
+
 function matchesServiceArea(
     store: any,
     target: { state?: string; city?: string; area?: string; country?: string }
 ): boolean {
-    const tState = target.state?.trim().toLowerCase();
+    const tCountry = target.country?.trim().toLowerCase();
+    const tState = normalizeRegionName(target.state);
     const tCity = target.city?.trim().toLowerCase();
     const tArea = target.area?.trim().toLowerCase();
+
+    if (tCountry && store.country && String(store.country).trim().toLowerCase() !== tCountry) {
+        return false;
+    }
 
     if (!tState && !tCity) return true;
 
@@ -172,7 +198,7 @@ function matchesServiceArea(
     if (areas.length > 0) {
         return areas.some((sa) => {
             if (!sa || typeof sa !== 'object') return false;
-            const sState = String(sa.state || '').trim().toLowerCase();
+            const sState = normalizeRegionName(sa.state);
             const sCity = String(sa.city || '').trim().toLowerCase();
             const sArea = String(sa.area || '').trim().toLowerCase();
 
@@ -185,7 +211,7 @@ function matchesServiceArea(
     }
 
     // Legacy fallback when service_areas is empty
-    const mState = String(store.state || '').trim().toLowerCase();
+    const mState = normalizeRegionName(store.state);
     const mCity = String(store.city || '').trim().toLowerCase();
     const mArea = String(store.area || '').trim().toLowerCase();
     if (tState && mState !== tState) return false;
@@ -230,14 +256,16 @@ export class StoresService {
             const { data, error } = await query;
             if (error) throw new Error(error.message);
 
-            const filtered = annotateAvailability(data || []).filter((store) =>
-                matchesServiceArea(store, {
-                    state: filters.state,
-                    city: filters.city,
-                    area: filters.area,
-                    country: filters.country,
-                })
-            );
+            const filtered = annotateAvailability(data || [])
+                .filter((store) => matchesStoreType(store, filters.type))
+                .filter((store) =>
+                    matchesServiceArea(store, {
+                        state: filters.state,
+                        city: filters.city,
+                        area: filters.area,
+                        country: filters.country,
+                    })
+                );
 
             const from = pagination.offset;
             const to = from + pagination.limit;
@@ -256,7 +284,7 @@ export class StoresService {
             const userLat = parseFloat(filters.lat);
             const userLng = parseFloat(filters.lng);
             const sorted = this.filterAndSortByDeliveryReach(
-                annotateAvailability(data || []),
+                annotateAvailability(data || []).filter((store) => matchesStoreType(store, filters.type)),
                 userLat,
                 userLng,
             );
@@ -357,7 +385,7 @@ export class StoresService {
         }
         const data = await entry.promise;
 
-        let stores = annotateAvailability(data || []);
+        let stores = annotateAvailability(data || []).filter((store) => matchesStoreType(store, type));
 
         if (manualLoc?.state || manualLoc?.city) {
             stores = stores.filter((store) => matchesServiceArea(store, manualLoc));
@@ -527,9 +555,12 @@ export class StoresService {
                     return { ...store, distance: Infinity };
                 }
                 const dist = haversineDistanceKm(user, { lat: mLat, lng: mLng });
-                const radius = resolveMerchantDeliveryRadiusKm(
-                    store.delivery_radius,
-                    DEFAULT_MERCHANT_DELIVERY_RADIUS_KM,
+                const radius = Math.min(
+                    resolveMerchantDeliveryRadiusKm(
+                        store.delivery_radius,
+                        DEFAULT_MERCHANT_DELIVERY_RADIUS_KM,
+                    ),
+                    DEFAULT_MAX_MARKET_RADIUS_KM,
                 );
                 return { ...store, distance: Math.round(dist * 100) / 100, _radius: radius };
             })

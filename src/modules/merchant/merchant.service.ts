@@ -45,7 +45,7 @@ export class MerchantOnboardingService {
         offDays: string[] | undefined = undefined,
         isPickupOnly: boolean = false,
         deliveryRadius: number = 0,
-        preparationTime: string = '45-60 min',
+        preparationTime: string = '45-60',
         deliveryFee: number = 0,
         categories?: string[]
     ) {
