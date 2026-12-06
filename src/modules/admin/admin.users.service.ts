@@ -167,16 +167,42 @@ export class AdminUsersService {
         if (search) {
             const uuidRe =
                 /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+            const digits = search.replace(/\D/g, '');
+            const looksLikePhone = digits.length >= 7 && /^[\d+\-\s()]+$/.test(search);
             if (uuidRe.test(search)) {
                 query = query.eq('id', search);
             } else if (search.includes('@')) {
                 query = query.ilike('email', `%${search}%`);
-            } else if (/^[\d+\-\s()]{7,}$/.test(search)) {
-                query = query.ilike('phone', `%${search}%`);
-            } else {
+            } else if (looksLikePhone) {
+                // Match local (0XXXXXXXXXX) and E.164 (+234XXXXXXXXXX) forms.
+                const variants = new Set<string>([search, digits]);
+                if (digits.startsWith('234') && digits.length >= 13) {
+                    variants.add(`0${digits.slice(3)}`);
+                    variants.add(`+${digits}`);
+                } else if (digits.startsWith('0') && digits.length >= 10) {
+                    variants.add(`234${digits.slice(1)}`);
+                    variants.add(`+234${digits.slice(1)}`);
+                }
                 query = query.or(
-                    `first_name.ilike.%${search}%,last_name.ilike.%${search}%,phone.ilike.%${search}%,email.ilike.%${search}%`,
+                    [...variants].map((v) => `phone.ilike.%${v}%`).join(','),
                 );
+            } else {
+                const tokens = search.split(/\s+/).filter(Boolean).slice(0, 3);
+                const clauses = [
+                    `first_name.ilike.%${search}%`,
+                    `last_name.ilike.%${search}%`,
+                    `phone.ilike.%${search}%`,
+                    `email.ilike.%${search}%`,
+                ];
+                // "Ada Okon" should match first_name=Ada + last_name=Okon (either order).
+                if (tokens.length >= 2) {
+                    const [a, b] = tokens;
+                    clauses.push(
+                        `and(first_name.ilike.%${a}%,last_name.ilike.%${b}%)`,
+                        `and(first_name.ilike.%${b}%,last_name.ilike.%${a}%)`,
+                    );
+                }
+                query = query.or(clauses.join(','));
             }
         }
 
