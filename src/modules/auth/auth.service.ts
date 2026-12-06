@@ -19,6 +19,29 @@ const JWT_SECRET = process.env.JWT_SECRET || 'your_super_secret_jwt_key';
 
 const emailService = new EmailService();
 
+function getPhoneVariants(rawPhone: string): string[] {
+    const raw = String(rawPhone || '').trim();
+    const digits = raw.replace(/\D/g, '');
+    const variants = new Set<string>();
+    if (raw) variants.add(raw);
+    if (digits) variants.add(digits);
+
+    let core = digits;
+    if (core.startsWith('234')) {
+        core = core.slice(3);
+    }
+    core = core.replace(/^0+/, '');
+
+    if (core.length >= 7) {
+        variants.add(core);
+        variants.add(`0${core}`);
+        variants.add(`234${core}`);
+        variants.add(`+234${core}`);
+        variants.add(`+2340${core}`);
+    }
+    return Array.from(variants);
+}
+
 export class AuthService {
     private readonly allowedMerchantTypes = COMMERCIAL_MERCHANT_TYPES;
     async sendOTP(phone: string): Promise<{ success: boolean; message: string }> {
@@ -88,12 +111,13 @@ export class AuthService {
             otpData = data;
         }
 
-        // Check if user exists
-        let { data: userData, error: userError } = await supabase
+        const phoneVariants = getPhoneVariants(phone);
+
+        // Check if user exists across phone format variants (+234..., 0..., 234..., +2340...)
+        const { data: matchedUsers, error: userError } = await supabase
             .from('users')
             .select('*')
-            .eq('phone', phone)
-            .single();
+            .in('phone', phoneVariants);
 
         // Mark OTP as verified (only for real OTPs)
         if (otpData.id !== 'default') {
@@ -106,20 +130,57 @@ export class AuthService {
             { expiresIn: '24h' }
         );
 
-        if (userError && userError.code === 'PGRST116') {
-            // User doesn't exist, requires registration
-            return { success: true, message: 'OTP correct. New user registration required.', isNewUser: true, registrationToken };
-        } else if (userError) {
+        if (userError) {
             console.error('Error fetching user:', userError);
             return { success: false, message: 'Authentication error' };
         }
 
-        // Fetch merchant sub-profiles (multi-merchant support).
-        const { data: merchantRows } = await supabase
+        const usersList = matchedUsers || [];
+        const userIds = usersList.map((u: any) => u.id).filter(Boolean);
+
+        // Fetch merchant sub-profiles by user_id AND by phone variants so existing stores
+        // are always found even if phone formatting differed or user_id was linked to another row.
+        const merchantMap = new Map<string, any>();
+        if (userIds.length > 0) {
+            const { data: byUser } = await supabase
+                .from('merchants')
+                .select('*')
+                .in('user_id', userIds);
+            for (const m of byUser || []) {
+                if (m?.id) merchantMap.set(m.id, m);
+            }
+        }
+        const { data: byPhone } = await supabase
             .from('merchants')
             .select('*')
-            .eq('user_id', userData.id);
-        const merchants = merchantRows || [];
+            .in('phone', phoneVariants);
+        for (const m of byPhone || []) {
+            if (m?.id && !merchantMap.has(m.id)) {
+                merchantMap.set(m.id, m);
+            }
+        }
+        const merchants = Array.from(merchantMap.values());
+
+        let userData: any = null;
+        if (merchants.length > 0) {
+            const linkedUserId = merchants[0].user_id;
+            userData = usersList.find((u: any) => u.id === linkedUserId) || usersList[0] || null;
+            if (!userData && linkedUserId) {
+                const { data: linkedUser } = await supabase
+                    .from('users')
+                    .select('*')
+                    .eq('id', linkedUserId)
+                    .maybeSingle();
+                userData = linkedUser || null;
+            }
+        } else {
+            userData = usersList[0] || null;
+        }
+
+        if (!userData) {
+            // User doesn't exist, requires registration
+            return { success: true, message: 'OTP correct. New user registration required.', isNewUser: true, registrationToken };
+        }
 
         const { data: courierData } = await supabase
             .from('couriers')
@@ -417,15 +478,40 @@ export class AuthService {
         // Use the first category as the legacy `type` column value.
         const primaryType = resolvedCategories[0] as MerchantType;
 
-        // 1. Get or Create User
-        const { data: existingUser } = await supabase
+        // 1. Get or Create User (matching across phone format variants)
+        const phoneVariants = getPhoneVariants(decoded.phone);
+        const { data: matchedUsers } = await supabase
             .from('users')
             .select('*')
-            .eq('phone', decoded.phone)
-            .maybeSingle();
+            .in('phone', phoneVariants);
+        const existingUser = (matchedUsers && matchedUsers[0]) || null;
 
         let userData;
         if (existingUser) {
+            const [{ data: byUser }, { data: byPhone }] = await Promise.all([
+                supabase.from('merchants').select('id, name').eq('user_id', existingUser.id),
+                supabase.from('merchants').select('id, name').in('phone', phoneVariants),
+            ]);
+            const existingMerchants = [...(byUser || []), ...(byPhone || [])];
+
+            if (existingMerchants.length > 0) {
+                if (!allowAdditionalStore) {
+                    return {
+                        success: false,
+                        message: 'A store is already tied to your account. Please sign in to continue with your store.',
+                    };
+                }
+                const duplicateName = existingMerchants.some(
+                    (m: any) => String(m?.name || '').trim().toLowerCase() === storeName.trim().toLowerCase(),
+                );
+                if (duplicateName) {
+                    return {
+                        success: false,
+                        message: 'You already have a store registered with this name.',
+                    };
+                }
+            }
+
             const { data, error } = await supabase
                 .from('users')
                 .update({ 
