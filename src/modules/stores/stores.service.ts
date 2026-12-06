@@ -129,11 +129,12 @@ function applyTypeFilter(query: any, type?: string) {
     if (!type || type === 'all') return query;
     const clean = type.toLowerCase().trim();
     const types = TYPE_ALIAS_MAP[clean] || [type];
-    // Filter using both the new categories array column (overlap) and legacy type column.
-    // `categories.ov.{...}` checks if the merchant's categories array overlaps with the requested types.
-    const catFilter = `categories.ov.{${types.join(',')}}`;
-    const typeFilter = types.map(t => `type.eq.${t}`).join(',');
-    return query.or(`${catFilter},${typeFilter}`);
+    // Assign each store strictly to its primary `type` so multi-category stores
+    // (e.g. a grocery store that also tagged pharmacy) don't bleed across categories.
+    // Fall back to `categories` overlap only when legacy `type` is null.
+    const typeFilter = types.map((t) => `type.eq.${t}`).join(',');
+    const nullTypeCatFilter = `and(type.is.null,categories.ov.{${types.join(',')}})`;
+    return query.or(`${typeFilter},${nullTypeCatFilter}`);
 }
 
 function matchesStoreType(store: any, type?: string): boolean {
@@ -141,7 +142,9 @@ function matchesStoreType(store: any, type?: string): boolean {
     const clean = type.toLowerCase().trim();
     const allowed = new Set((TYPE_ALIAS_MAP[clean] || [clean]).map((t) => t.toLowerCase()));
     const primaryType = String(store?.type || '').toLowerCase().trim();
-    if (primaryType && allowed.has(primaryType)) return true;
+    if (primaryType) {
+        return allowed.has(primaryType);
+    }
     if (Array.isArray(store?.categories)) {
         return store.categories.some((c: unknown) => allowed.has(String(c || '').toLowerCase().trim()));
     }
