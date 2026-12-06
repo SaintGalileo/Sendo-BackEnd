@@ -263,6 +263,10 @@ export const filterQuerySchema = Joi.object({
   dataset: Joi.string().valid('daily', 'weekly'),
 }).unknown(false);
 
+export const leaderboardQuerySchema = Joi.object({
+  period: Joi.string().valid('week', 'month', 'quarter', 'year', 'all').default('week'),
+}).unknown(false);
+
 export const exportQuerySchema = filterQuerySchema.keys({
   format: Joi.string().valid('csv', 'pdf').default('csv'),
   dataset: Joi.string().valid('daily', 'weekly').default('daily'),
