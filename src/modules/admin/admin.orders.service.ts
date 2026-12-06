@@ -513,6 +513,7 @@ export class AdminOrdersService {
                     inter_store_distance_km: trip.interStoreDistanceKm,
                     dropoff_distance_km: trip.dropoffDistanceKm,
                     total_distance_km: trip.totalDistanceKm,
+                    eta_minutes: trip.etaMinutes,
                     includes_courier_pickup: trip.includesPickupLeg,
                     used_pickup_flat_fee: Boolean(trip.usedPickupFlatFee),
                     pickup_flat_fee: trip.pickupFlatFee || 0,

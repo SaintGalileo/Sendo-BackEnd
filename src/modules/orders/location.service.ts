@@ -18,6 +18,14 @@ export const BASE_DELIVERY_DISTANCE_KM = 3;
 export const PER_KM_DELIVERY_FEE = 200;
 export const COURIER_EARNING_SHARE = 0.8;
 export const MAX_NEAREST_COURIER_PICKUP_KM = 30;
+/** Urban motorcycle courier average including traffic (used for POS ETA). */
+export const COURIER_AVG_SPEED_KMH = 22;
+/** Minutes assumed when pickup is a flat fee (no live courier GPS distance). */
+export const FLAT_PICKUP_ETA_MINUTES = 8;
+/** Dwell time at each store pickup stop. */
+export const STORE_STOP_ETA_MINUTES = 4;
+/** Customer handoff buffer. */
+export const DROPOFF_HANDOFF_ETA_MINUTES = 3;
 
 const PRICING_TTL_MS = 60 * 1000;
 const DISTANCE_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -79,6 +87,8 @@ export type MultiStorePricing = {
     includesPickupLeg: boolean;
     usedPickupFlatFee: boolean;
     pickupFlatFee: number;
+    /** Estimated minutes from trip distance + store stops. */
+    etaMinutes: number;
     /** Per-store fee share so multi POS orders do not each charge a full trip. */
     allocations: Array<{ merchant_id: string; fee: number }>;
 };
@@ -139,6 +149,21 @@ export function parseLatLng(lat: unknown, lng: unknown): LatLng | null {
 
 function round2(n: number): number {
     return Math.round(n * 100) / 100;
+}
+
+/** Travel + stop buffers from the priced trip distance. */
+export function estimateCourierEtaMinutes(input: {
+    totalDistanceKm: number;
+    storeCount: number;
+    usedPickupFlatFee?: boolean;
+}): number {
+    const distanceKm = Math.max(0, Number(input.totalDistanceKm) || 0);
+    const stores = Math.max(1, Math.floor(Number(input.storeCount) || 1));
+    const travelMinutes = (distanceKm / COURIER_AVG_SPEED_KMH) * 60;
+    const flatPickupBuffer = input.usedPickupFlatFee ? FLAT_PICKUP_ETA_MINUTES : 0;
+    const stopBuffer = stores * STORE_STOP_ETA_MINUTES;
+    const total = travelMinutes + flatPickupBuffer + stopBuffer + DROPOFF_HANDOFF_ETA_MINUTES;
+    return Math.max(5, Math.round(total));
 }
 
 export class LocationService {
@@ -466,6 +491,8 @@ export class LocationService {
         const lastAlloc = byId.get(last.id);
         if (lastAlloc) lastAlloc.fee += dropoffFee;
 
+        const totalDistanceKm = round2(pickupRaw + interStoreDistanceKm + dropoffRaw);
+        const usedPickupFlatFee = !includesPickupLeg;
         return {
             orderedStores,
             legs,
@@ -477,10 +504,15 @@ export class LocationService {
             pickupDistanceKm: round2(pickupRaw),
             interStoreDistanceKm: round2(interStoreDistanceKm),
             dropoffDistanceKm: round2(dropoffRaw),
-            totalDistanceKm: round2(pickupRaw + interStoreDistanceKm + dropoffRaw),
+            totalDistanceKm,
             includesPickupLeg,
-            usedPickupFlatFee: !includesPickupLeg,
-            pickupFlatFee: !includesPickupLeg ? flatPickup : 0,
+            usedPickupFlatFee,
+            pickupFlatFee: usedPickupFlatFee ? flatPickup : 0,
+            etaMinutes: estimateCourierEtaMinutes({
+                totalDistanceKm,
+                storeCount: orderedStores.length,
+                usedPickupFlatFee,
+            }),
             allocations,
         };
     }
