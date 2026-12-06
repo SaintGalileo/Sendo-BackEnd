@@ -28,15 +28,25 @@ const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 const calendarDate = Joi.string()
   .trim()
-  .custom((value: string, helpers) => (isCalendarDate(value) ? value : helpers.error('any.invalid')), 'calendar date');
+  .custom((value: string, helpers) => (isCalendarDate(value) ? value : helpers.error('date.calendar')), 'calendar date')
+  .messages({
+    'date.calendar': 'Enter a valid calendar date (YYYY-MM-DD).',
+  });
 
-const reportingDate = calendarDate.custom((value: string, helpers) =>
-  isReportingDay(value) ? value : helpers.error('any.invalid'),
-);
+const reportingDate = calendarDate
+  .custom((value: string, helpers) =>
+    isReportingDay(value) ? value : helpers.error('date.reportingDay'),
+  )
+  .messages({
+    'date.reportingDay':
+      'Sunday is for the weekly report, not a daily pulse. Open Weekly Report, or pick Monday to Saturday.',
+  });
 
-const weekStartDate = calendarDate.custom((value: string, helpers) =>
-  isMonday(value) ? value : helpers.error('any.invalid'),
-);
+const weekStartDate = calendarDate
+  .custom((value: string, helpers) => (isMonday(value) ? value : helpers.error('date.weekStart')), 'week start')
+  .messages({
+    'date.weekStart': 'A week must start on a Monday (YYYY-MM-DD).',
+  });
 
 const dailyCount = Joi.number().integer().min(0).max(MAX_COUNT).strict();
 const weeklyCount = Joi.number().integer().min(0).max(MAX_WEEKLY_COUNT).strict();
