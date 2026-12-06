@@ -17,6 +17,7 @@ router.post('/reviews', authMiddleware, roleMiddleware(['consumer']), reviewsCon
 
 export const reviewRoutes = Router();
 reviewRoutes.post('/', authMiddleware, roleMiddleware(['consumer']), reviewsController.createReview);
+reviewRoutes.get('/order/:orderId', authMiddleware, roleMiddleware(['consumer']), reviewsController.getOrderReviews);
 
 export const storeReviewRoutes = Router({ mergeParams: true });
 storeReviewRoutes.get('/', authMiddleware, reviewsController.getStoreReviews);

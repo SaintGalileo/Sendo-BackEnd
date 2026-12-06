@@ -9,11 +9,20 @@ const reviewsService = new ReviewsService();
 export class ReviewsController {
     async createReview(req: AuthRequest, res: Response) {
         try {
-            const { targetId, type, rating, comment } = req.body;
+            const { targetId, type, rating, comment, orderId } = req.body;
             if (!targetId || !type || !rating) return sendResponse(res, 400, false, 'Target ID, type (store/courier), and rating are required');
 
-            const review = await reviewsService.createReview(req.user.id, targetId, type, rating, comment);
+            const review = await reviewsService.createReview(req.user.id, targetId, type, rating, comment, orderId);
             return sendResponse(res, 201, true, 'Review created successfully', review);
+        } catch (error: any) {
+            return sendResponse(res, 500, false, error.message);
+        }
+    }
+
+    async getOrderReviews(req: AuthRequest, res: Response) {
+        try {
+            const reviews = await reviewsService.getOrderReviews(req.user.id, req.params.orderId as string);
+            return sendResponse(res, 200, true, 'Order reviews fetched', reviews);
         } catch (error: any) {
             return sendResponse(res, 500, false, error.message);
         }

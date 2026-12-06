@@ -18,32 +18,64 @@ export class ReviewsService {
         await supabase.from(table).update({ rating: Number(avg.toFixed(2)) }).eq('id', entityId);
     }
 
-    // Note: Creating a review is typically handled when rating an order (done in consumer orders service).
-    // The prompt asks for POST /reviews. Let's make it flexible.
-    async createReview(userId: string, targetId: string, type: 'store' | 'courier', rating: number, comment: string) {
-        if (rating < 1 || rating > 5) {
+    async createReview(
+        userId: string,
+        targetId: string,
+        type: 'store' | 'courier',
+        rating: number,
+        comment = '',
+        orderId?: string,
+    ) {
+        const numericRating = Number(rating);
+        if (isNaN(numericRating) || numericRating < 1 || numericRating > 5) {
             throw new Error('Rating must be between 1 and 5');
         }
-
-        const payload: any = {
-            user_id: userId,
-            rating,
-            comment,
-        };
-
-        if (type === 'store') {
-            payload.merchant_id = targetId;
-        } else if (type === 'courier') {
-            payload.courier_id = targetId;
+        if (type !== 'store' && type !== 'courier') {
+            throw new Error('Type must be either store or courier');
         }
 
-        const { data, error } = await supabase
-            .from('reviews')
-            .insert([payload])
-            .select()
-            .single();
+        const targetCol = type === 'store' ? 'merchant_id' : 'courier_id';
+        const payload: any = {
+            user_id: userId,
+            rating: Math.round(numericRating),
+            comment: comment || '',
+            [targetCol]: targetId,
+        };
+        if (orderId) {
+            payload.order_id = orderId;
+        }
 
-        if (error) throw new Error(error.message);
+        let saved: any = null;
+        if (orderId) {
+            const { data: existing } = await supabase
+                .from('reviews')
+                .select('id')
+                .eq('user_id', userId)
+                .eq('order_id', orderId)
+                .eq(targetCol, targetId)
+                .maybeSingle();
+
+            if (existing?.id) {
+                const { data, error } = await supabase
+                    .from('reviews')
+                    .update({ rating: payload.rating, comment: payload.comment })
+                    .eq('id', existing.id)
+                    .select()
+                    .single();
+                if (error) throw new Error(error.message);
+                saved = data;
+            }
+        }
+
+        if (!saved) {
+            const { data, error } = await supabase
+                .from('reviews')
+                .insert([payload])
+                .select()
+                .single();
+            if (error) throw new Error(error.message);
+            saved = data;
+        }
 
         if (type === 'store') {
             await this.updateEntityAverageRating('merchant', targetId);
@@ -51,7 +83,22 @@ export class ReviewsService {
             await this.updateEntityAverageRating('courier', targetId);
         }
 
-        return data;
+        return saved;
+    }
+
+    async getOrderReviews(userId: string, orderId: string) {
+        const { data, error } = await supabase
+            .from('reviews')
+            .select('*')
+            .eq('user_id', userId)
+            .eq('order_id', orderId);
+
+        if (error) throw new Error(error.message);
+        const rows = data || [];
+        return {
+            storeReview: rows.find((r: any) => !!r.merchant_id) || null,
+            courierReview: rows.find((r: any) => !!r.courier_id) || null,
+        };
     }
 
     async getStoreReviews(storeId: string, pagination: any) {
