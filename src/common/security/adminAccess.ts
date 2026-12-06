@@ -263,7 +263,9 @@ const GATE_RULES: GateRule[] = [
         test: /^\/(categories|items|attributes|units|promotions|campaigns|advertisements|flash-sales|banners|notifications|coupons)(\/|$)/,
         write: ['catalog.manage'],
     },
-    { test: /^\/(settings|zones|delivery|utility)(\/|$)/, write: ['settings.manage'] },
+    // Delivery fee config (incl. pickup-leg flat fallback) is editable by any signed-in admin.
+    // Zones / settings / utility still need settings.manage for writes.
+    { test: /^\/(settings|zones|utility)(\/|$)/, write: ['settings.manage'] },
     { test: /^\/rental(\/|$)/, write: ['operations.manage'] },
 ];
 

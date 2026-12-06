@@ -19,6 +19,14 @@ import {
     sanitizeForAudit,
     writeAuditLog,
 } from './admin.audit';
+import { MerchantOnboardingService } from '../merchant/merchant.service';
+import { WalletService } from '../payments/wallet.service';
+import { SeerBitService } from '../payments/seerbit.service';
+import { maskAccountNumber } from '../../common/utils/bankChange';
+
+const merchantOnboarding = new MerchantOnboardingService();
+const walletService = new WalletService();
+const seerbitService = new SeerBitService();
 
 interface ListFilters {
     search?: string;
@@ -315,13 +323,15 @@ export class AdminStoresService {
     async getStoreFinance(id: string) {
         const { data: store, error: storeErr } = await supabase
             .from('merchants')
-            .select('id, user_id, discount')
+            .select(
+                'id, user_id, discount, bank_name, bank_code, account_number, account_name, payout_account',
+            )
             .eq('id', id)
             .maybeSingle();
         if (storeErr) return { success: false, message: storeErr.message, data: null };
         if (!store) return { success: false, message: 'Store not found', data: null };
 
-        const [earningsRes, withdrawalsRes, walletRes] = await Promise.all([
+        const [earningsRes, withdrawalsRes, walletRes, pendingChangeRes] = await Promise.all([
             supabase
                 .from('merchant_earnings')
                 .select('total_earnings, current_balance, updated_at')
@@ -334,8 +344,21 @@ export class AdminStoresService {
                 .order('created_at', { ascending: false })
                 .limit(50),
             store.user_id
-                ? supabase.from('wallets').select('id, balance').eq('user_id', store.user_id).maybeSingle()
+                ? supabase
+                      .from('wallets')
+                      .select('id, balance, virtual_account_number, virtual_account_bank, virtual_account_name, virtual_account_reference')
+                      .eq('user_id', store.user_id)
+                      .maybeSingle()
                 : Promise.resolve({ data: null, error: null }),
+            supabase
+                .from('bank_account_change_requests')
+                .select('id, status, new_bank_name, new_bank_code, new_account_number, new_account_name, created_at')
+                .eq('owner_type', 'merchant')
+                .eq('owner_id', id)
+                .eq('status', 'pending')
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle(),
         ]);
 
         if (earningsRes.error) return { success: false, message: earningsRes.error.message, data: null };
@@ -354,6 +377,27 @@ export class AdminStoresService {
             transactions = txRows || [];
         }
 
+        const payout = store as Record<string, unknown>;
+        const nested = (payout.payout_account || {}) as Record<string, unknown>;
+        const currentBank = {
+            bank_name: (payout.bank_name ?? nested.bank_name ?? null) as string | null,
+            bank_code: (payout.bank_code ?? nested.bank_code ?? null) as string | null,
+            account_number: (payout.account_number ?? nested.account_number ?? null) as string | null,
+            account_name: (payout.account_name ?? nested.account_name ?? null) as string | null,
+        };
+
+        const w = walletRes.data as Record<string, unknown> | null;
+        const virtualAccount = w
+            ? {
+                  bank_name: (w.virtual_account_bank as string) || null,
+                  account_number: (w.virtual_account_number as string) || null,
+                  account_name: (w.virtual_account_name as string) || null,
+                  reference: (w.virtual_account_reference as string) || null,
+              }
+            : null;
+
+        const pendingRow = pendingChangeRes.data as Record<string, unknown> | null;
+
         return {
             success: true,
             message: 'Store finance loaded',
@@ -361,10 +405,97 @@ export class AdminStoresService {
                 discount: Number(store.discount || 0),
                 earnings: earningsRes.data,
                 wallet: walletRes.data ? { balance: Number(walletRes.data.balance || 0) } : null,
+                virtual_account: virtualAccount,
+                payout_bank: {
+                    ...currentBank,
+                    account_number_masked: maskAccountNumber(currentBank.account_number),
+                },
+                pending_bank_change: pendingRow
+                    ? {
+                          id: pendingRow.id,
+                          status: pendingRow.status,
+                          bank_name: pendingRow.new_bank_name,
+                          account_number_masked: maskAccountNumber(
+                              pendingRow.new_account_number as string | null | undefined,
+                          ),
+                          account_name: pendingRow.new_account_name,
+                          created_at: pendingRow.created_at,
+                      }
+                    : null,
                 transactions,
                 withdrawals: withdrawalsRes.data || [],
             },
         };
+    }
+
+    async resolveStorePayoutAccount(accountNumber: string, bankCode: string) {
+        const resolved = await seerbitService.resolveAccount(
+            accountNumber.toString().trim(),
+            bankCode.toString().trim(),
+        );
+        if (!resolved) {
+            return { success: false, message: 'Could not resolve bank account', data: null };
+        }
+        return { success: true, message: 'Account resolved', data: resolved };
+    }
+
+    async setStorePayoutBank(
+        id: string,
+        details: { bankName: string; bankCode: string; accountNumber: string; accountName: string },
+        audit: { actor: AuditActor; reason: string },
+    ) {
+        const reason = requireAuditReason(audit.reason);
+        if (!reason) {
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
+        }
+        const updated = await merchantOnboarding.savePayoutAccount(id, details, audit.actor.id);
+        await writeAuditLog({
+            action: 'update',
+            entityType: 'merchant',
+            entityId: id,
+            entityLabel: updated.name || id,
+            reason,
+            after: sanitizeForAudit({
+                bank_name: details.bankName,
+                account_number: maskAccountNumber(details.accountNumber),
+                account_name: details.accountName,
+                pending_bank_change: (updated as any).pending_bank_change,
+            }),
+            actor: audit.actor,
+        }).catch(() => {});
+        return {
+            success: true,
+            message: (updated as any).pending_bank_change
+                ? 'Bank change submitted for review'
+                : 'Payout bank updated',
+            data: updated,
+        };
+    }
+
+    async refreshStoreVirtualAccount(id: string, audit: { actor: AuditActor; reason: string }) {
+        const reason = requireAuditReason(audit.reason);
+        if (!reason) {
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
+        }
+        const { data: store, error } = await supabase
+            .from('merchants')
+            .select('id, name, user_id')
+            .eq('id', id)
+            .maybeSingle();
+        if (error || !store?.user_id) {
+            return { success: false, message: error?.message || 'Store not found', data: null };
+        }
+        const wallet = await walletService.refreshVirtualAccount(store.user_id);
+        await writeAuditLog({
+            action: 'update',
+            entityType: 'merchant',
+            entityId: id,
+            entityLabel: store.name || id,
+            reason,
+            after: sanitizeForAudit({ wallet_id: wallet?.id }),
+            actor: audit.actor,
+        }).catch(() => {});
+        return { success: true, message: 'Virtual account refreshed', data: wallet };
     }
 
     async getStore(id: string) {

@@ -28,8 +28,8 @@ export interface WeeklyReport {
   submitted_at: string | null;
   version: number;
   couriers_verified: number | null;
-  instagram_post_count: number | null;
-  instagram_links: string[];
+  social_media_post_count: number | null;
+  social_media_links: string[];
   slowed_progress: string | null;
   /** Retired in favour of the three fields below. Kept for history. */
   tried_worked_failed: string | null;

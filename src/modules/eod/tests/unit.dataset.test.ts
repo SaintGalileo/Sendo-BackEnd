@@ -21,8 +21,8 @@ function overview(): GmOverview {
     submitted_late: true,
     version: 2,
     couriers_verified: null,
-    instagram_post_count: 5,
-    instagram_links: ['https://www.instagram.com/p/a', 'https://www.instagram.com/p/b'],
+    social_media_post_count: 5,
+    social_media_links: ['https://www.instagram.com/p/a', 'https://www.instagram.com/p/b'],
     slowed_progress: 'Power cuts',
     tried_worked_failed: null,
     what_i_tried: 'Door to door',
@@ -55,8 +55,8 @@ function overview(): GmOverview {
     what_did_not_work: null,
     weekly_issues: [],
     slowed_progress: null,
-    instagram_post_count: null,
-    instagram_links: [],
+    social_media_post_count: null,
+    social_media_links: [],
   };
   const pulse = {
     id: 'p1',

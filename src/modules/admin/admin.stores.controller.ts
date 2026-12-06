@@ -128,4 +128,43 @@ export class AdminStoresController {
         const result = await service.bulkCreateStores(rows);
         return res.status(result.success ? 200 : 400).json(result);
     }
+
+    async resolveStorePayoutAccount(req: Request, res: Response) {
+        const { account_number, bank_code } = req.body || {};
+        if (!account_number || !bank_code) {
+            return res.status(400).json({ success: false, message: 'account_number and bank_code are required' });
+        }
+        const result = await service.resolveStorePayoutAccount(
+            String(account_number),
+            String(bank_code),
+        );
+        return res.status(result.success ? 200 : 400).json(result);
+    }
+
+    async setStorePayoutBank(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const body = req.body || {};
+        const result = await service.setStorePayoutBank(
+            req.params.id as string,
+            {
+                bankName: String(body.bank_name || body.bankName || ''),
+                bankCode: String(body.bank_code || body.bankCode || ''),
+                accountNumber: String(body.account_number || body.accountNumber || ''),
+                accountName: String(body.account_name || body.accountName || ''),
+            },
+            { actor: audit.actor, reason: audit.reason },
+        );
+        return res.status(result.success ? 200 : 400).json(result);
+    }
+
+    async refreshStoreVirtualAccount(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const result = await service.refreshStoreVirtualAccount(req.params.id as string, {
+            actor: audit.actor,
+            reason: audit.reason,
+        });
+        return res.status(result.success ? 200 : 400).json(result);
+    }
 }

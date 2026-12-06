@@ -298,6 +298,99 @@ export class BankChangeService {
         };
     }
 
+    /** Admin override: set payout bank immediately (audited). */
+    async adminSetPayoutBank(
+        ownerType: BankOwnerType,
+        ownerId: string,
+        ownerLabel: string,
+        next: NewDetails,
+        audit: { actor: AuditActor; reason: string },
+    ) {
+        const reason = requireAuditReason(audit.reason);
+        if (!reason) return { success: false, message: 'A note is required (min 3 characters)', data: null };
+
+        const { data: existing } = await supabase.from(tableFor(ownerType)).select('*').eq('id', ownerId).maybeSingle();
+        if (!existing) return { success: false, message: `${ownerType === 'merchant' ? 'Merchant' : 'Courier'} not found`, data: null };
+
+        const before = auditView({
+            bank_name: existing.bank_name,
+            account_number: existing.account_number,
+            account_name: existing.account_name,
+        });
+
+        await activateAccount(ownerType, ownerId, toDetails(next), audit.actor.id);
+
+        const { data: afterRow } = await supabase.from(tableFor(ownerType)).select('*').eq('id', ownerId).maybeSingle();
+        await writeAuditLog({
+            action: 'update',
+            entityType: 'payout_bank_account',
+            entityId: ownerId,
+            entityLabel: `${ownerLabel} payout bank set by admin`,
+            reason,
+            before,
+            after: auditView({
+                bank_name: afterRow?.bank_name,
+                account_number: afterRow?.account_number,
+                account_name: afterRow?.account_name,
+            }),
+            actor: audit.actor,
+        }).catch(() => undefined);
+
+        return { success: true, message: 'Payout bank account updated', data: afterRow };
+    }
+
+    /** Admin override: clear payout bank details (audited). */
+    async adminClearPayoutBank(
+        ownerType: BankOwnerType,
+        ownerId: string,
+        ownerLabel: string,
+        audit: { actor: AuditActor; reason: string },
+    ) {
+        const reason = requireAuditReason(audit.reason);
+        if (!reason) return { success: false, message: 'A note is required (min 3 characters)', data: null };
+
+        const { data: existing } = await supabase.from(tableFor(ownerType)).select('*').eq('id', ownerId).maybeSingle();
+        if (!existing) return { success: false, message: `${ownerType === 'merchant' ? 'Merchant' : 'Courier'} not found`, data: null };
+
+        const before = auditView({
+            bank_name: existing.bank_name,
+            account_number: existing.account_number,
+            account_name: existing.account_name,
+        });
+
+        const patch: Record<string, unknown> = {
+            account_number: null,
+            bank_code: null,
+            bank_name: null,
+            account_name: null,
+        };
+        if (ownerType === 'courier') patch.payout_account = null;
+
+        const { error } = await supabase.from(tableFor(ownerType)).update(patch).eq('id', ownerId);
+        if (error) return { success: false, message: error.message, data: null };
+
+        const nowIso = new Date().toISOString();
+        await supabase
+            .from('payout_bank_accounts')
+            .update({ status: 'superseded', superseded_at: nowIso })
+            .eq('owner_type', ownerType)
+            .eq('owner_id', ownerId)
+            .eq('status', 'active');
+
+        await writeAuditLog({
+            action: 'update',
+            entityType: 'payout_bank_account',
+            entityId: ownerId,
+            entityLabel: `${ownerLabel} payout bank cleared by admin`,
+            reason,
+            before,
+            after: null,
+            actor: audit.actor,
+        }).catch(() => undefined);
+
+        return { success: true, message: 'Payout bank account cleared', data: null };
+    }
+
     /** True while a change for this payee is in review or cooling off. */
     async hasOpenChange(ownerType: BankOwnerType, ownerId: string): Promise<boolean> {
         await this.applyDueChanges();

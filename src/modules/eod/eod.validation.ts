@@ -87,8 +87,8 @@ const weeklyIssueSchema = Joi.object({
 export const cityAdminWeeklySchema = Joi.object({
   version: Joi.number().integer().min(1).strict(),
   status: Joi.string().valid(...WEEKLY_STATUSES).default('draft'),
-  instagram_post_count: weeklyCount.empty('').allow(null).default(null),
-  instagram_links: Joi.array()
+  social_media_post_count: weeklyCount.empty('').allow(null).default(null),
+  social_media_links: Joi.array()
     .items(Joi.string().trim().uri({ scheme: ['http', 'https'] }).max(500))
     .max(50)
     .default([]),

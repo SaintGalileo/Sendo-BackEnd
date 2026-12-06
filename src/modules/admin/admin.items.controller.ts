@@ -61,4 +61,55 @@ export class AdminItemsController {
         });
         return res.status(result.success ? 200 : 400).json(result);
     }
+
+    async getStoreCatalog(req: Request, res: Response) {
+        const result = await service.getStoreCatalog(req.params.id as string);
+        return res.status(result.success ? 200 : 400).json(result);
+    }
+
+    async createExtraGroup(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const { title, is_required, selection_type } = req.body || {};
+        if (!title) return res.status(400).json({ success: false, message: 'Group title is required' });
+        const result = await service.createExtraGroup(
+            req.params.id as string,
+            { title, is_required, selection_type },
+            { actor: audit.actor, reason: audit.reason },
+        );
+        return res.status(result.success ? 201 : 400).json(result);
+    }
+
+    async deleteExtraGroup(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const result = await service.deleteExtraGroup(req.params.id as string, {
+            actor: audit.actor,
+            reason: audit.reason,
+        });
+        return res.status(result.success ? 200 : 400).json(result);
+    }
+
+    async addExtraOption(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const { name, price } = req.body || {};
+        if (!name) return res.status(400).json({ success: false, message: 'Option name is required' });
+        const result = await service.addExtraOption(
+            req.params.groupId as string,
+            { name, price },
+            { actor: audit.actor, reason: audit.reason },
+        );
+        return res.status(result.success ? 201 : 400).json(result);
+    }
+
+    async deleteExtraOption(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const result = await service.deleteExtraOption(req.params.id as string, {
+            actor: audit.actor,
+            reason: audit.reason,
+        });
+        return res.status(result.success ? 200 : 400).json(result);
+    }
 }

@@ -19,6 +19,20 @@ function normalizeImageList(value: unknown): string[] {
     return list.map((v) => String(v).trim()).filter(Boolean).slice(0, 8);
 }
 
+/** Accepts an array, or a "S|M|L" / "S, M, L" string from a CSV/form cell. */
+function normalizeStringList(value: unknown, max = 50): string[] {
+    const list = Array.isArray(value)
+        ? value
+        : typeof value === 'string'
+            ? value.split(/[|,\n]/)
+            : [];
+    return list.map((v) => String(v).trim()).filter(Boolean).slice(0, max);
+}
+
+function uncategorizedCategoryId(merchantId: string) {
+    return `uncategorized:${merchantId}`;
+}
+
 export interface ItemFilters {
     search?: string;
     store_id?: string;
@@ -56,6 +70,7 @@ export class AdminItemsService {
             .select(`
                 id, merchant_id, category_id, name, description, price,
                 image_url, images, is_available, stock_quantity, track_stock,
+                sizes, colors,
                 created_at, updated_at,
                 merchant:merchants!products_merchant_id_fkey(id, name, type, logo_url, city, state),
                 category:categories!products_category_id_fkey(id, name)
@@ -98,9 +113,10 @@ export class AdminItemsService {
             .select(`
                 id, merchant_id, category_id, name, description, price,
                 image_url, images, is_available, stock_quantity, track_stock,
-                created_at, updated_at,
+                sizes, colors, created_at, updated_at,
                 merchant:merchants!products_merchant_id_fkey(id, name, type, logo_url, city, state),
-                category:categories!products_category_id_fkey(id, name)
+                category:categories!products_category_id_fkey(id, name),
+                extra_groups:product_extra_groups(*, options:product_extra_options(*))
             `)
             .eq('id', id)
             .single();
@@ -111,6 +127,182 @@ export class AdminItemsService {
         }
 
         return { success: true, data };
+    }
+
+    /** Nested catalog for a store (same shape as merchant getCatalog). */
+    async getStoreCatalog(merchantId: string) {
+        const [{ data: categories, error: catErr }, { data: allProducts, error: prodErr }] =
+            await Promise.all([
+                supabase
+                    .from('categories')
+                    .select(
+                        '*, products(*, extra_groups:product_extra_groups(*, options:product_extra_options(*)))',
+                    )
+                    .eq('merchant_id', merchantId)
+                    .order('created_at', { ascending: true }),
+                supabase
+                    .from('products')
+                    .select(
+                        '*, extra_groups:product_extra_groups(*, options:product_extra_options(*))',
+                    )
+                    .eq('merchant_id', merchantId)
+                    .order('created_at', { ascending: false }),
+            ]);
+
+        if (catErr) return { success: false, message: catErr.message, data: null };
+        if (prodErr) return { success: false, message: prodErr.message, data: null };
+
+        const catalog = [...(categories || [])];
+        const nestedIds = new Set<string>();
+        for (const cat of catalog) {
+            for (const p of (cat as { products?: { id?: string }[] }).products || []) {
+                if (p?.id) nestedIds.add(String(p.id));
+            }
+        }
+
+        const orphans = (allProducts || []).filter((p: { id?: string }) => !nestedIds.has(String(p.id)));
+        if (orphans.length > 0) {
+            catalog.push({
+                id: uncategorizedCategoryId(merchantId),
+                merchant_id: merchantId,
+                name: 'Uncategorized',
+                description: 'Assign these products to a category for the store menu',
+                products: orphans,
+            } as any);
+        }
+
+        return { success: true, data: catalog };
+    }
+
+    async createExtraGroup(
+        productId: string,
+        groupData: { title: string; is_required?: boolean; selection_type?: string },
+        audit?: { actor: AuditActor; reason: string },
+    ) {
+        const reason = audit ? requireAuditReason(audit.reason) : 'Extra group created via admin';
+        if (audit && !reason) return { success: false, message: 'A note is required (min 3 characters)' };
+
+        const { data: product } = await supabase.from('products').select('id, name').eq('id', productId).maybeSingle();
+        if (!product) return { success: false, message: 'Product not found' };
+
+        const { data, error } = await supabase
+            .from('product_extra_groups')
+            .insert([{
+                product_id: productId,
+                title: String(groupData.title || '').trim(),
+                is_required: groupData.is_required === true,
+                selection_type: groupData.selection_type === 'multiple' ? 'multiple' : 'single',
+            }])
+            .select()
+            .single();
+
+        if (error) return { success: false, message: error.message };
+        if (audit?.actor && reason) {
+            await writeAuditLog({
+                action: 'create',
+                entityType: 'product_extra_group',
+                entityId: data.id,
+                entityLabel: data.title,
+                reason,
+                after: sanitizeForAudit(data),
+                actor: audit.actor,
+            });
+        }
+        return { success: true, message: 'Extra group created', data };
+    }
+
+    async deleteExtraGroup(groupId: string, audit?: { actor: AuditActor; reason: string }) {
+        const reason = audit ? requireAuditReason(audit.reason) : 'Extra group deleted via admin';
+        if (audit && !reason) return { success: false, message: 'A note is required (min 3 characters)' };
+
+        const { data: existing } = await supabase
+            .from('product_extra_groups')
+            .select('*')
+            .eq('id', groupId)
+            .maybeSingle();
+        if (!existing) return { success: false, message: 'Extra group not found' };
+
+        const { error } = await supabase.from('product_extra_groups').delete().eq('id', groupId);
+        if (error) return { success: false, message: error.message };
+        if (audit?.actor && reason) {
+            await writeAuditLog({
+                action: 'delete',
+                entityType: 'product_extra_group',
+                entityId: groupId,
+                entityLabel: existing.title,
+                reason,
+                before: sanitizeForAudit(existing),
+                actor: audit.actor,
+            });
+        }
+        return { success: true, message: 'Extra group deleted' };
+    }
+
+    async addExtraOption(
+        groupId: string,
+        optionData: { name: string; price?: number },
+        audit?: { actor: AuditActor; reason: string },
+    ) {
+        const reason = audit ? requireAuditReason(audit.reason) : 'Extra option added via admin';
+        if (audit && !reason) return { success: false, message: 'A note is required (min 3 characters)' };
+
+        const { data: group } = await supabase
+            .from('product_extra_groups')
+            .select('id, title')
+            .eq('id', groupId)
+            .maybeSingle();
+        if (!group) return { success: false, message: 'Extra group not found' };
+
+        const { data, error } = await supabase
+            .from('product_extra_options')
+            .insert([{
+                extra_group_id: groupId,
+                name: String(optionData.name || '').trim(),
+                price: Number(optionData.price) || 0,
+            }])
+            .select()
+            .single();
+
+        if (error) return { success: false, message: error.message };
+        if (audit?.actor && reason) {
+            await writeAuditLog({
+                action: 'create',
+                entityType: 'product_extra_option',
+                entityId: data.id,
+                entityLabel: data.name,
+                reason,
+                after: sanitizeForAudit(data),
+                actor: audit.actor,
+            });
+        }
+        return { success: true, message: 'Extra option added', data };
+    }
+
+    async deleteExtraOption(optionId: string, audit?: { actor: AuditActor; reason: string }) {
+        const reason = audit ? requireAuditReason(audit.reason) : 'Extra option deleted via admin';
+        if (audit && !reason) return { success: false, message: 'A note is required (min 3 characters)' };
+
+        const { data: existing } = await supabase
+            .from('product_extra_options')
+            .select('*')
+            .eq('id', optionId)
+            .maybeSingle();
+        if (!existing) return { success: false, message: 'Extra option not found' };
+
+        const { error } = await supabase.from('product_extra_options').delete().eq('id', optionId);
+        if (error) return { success: false, message: error.message };
+        if (audit?.actor && reason) {
+            await writeAuditLog({
+                action: 'delete',
+                entityType: 'product_extra_option',
+                entityId: optionId,
+                entityLabel: existing.name,
+                reason,
+                before: sanitizeForAudit(existing),
+                actor: audit.actor,
+            });
+        }
+        return { success: true, message: 'Extra option deleted' };
     }
 
     private async assertCategoryBelongsToMerchant(categoryId: string, merchantId: string) {
@@ -168,6 +360,8 @@ export class AdminItemsService {
             track_stock: itemData.track_stock !== false,
             images,
             image_url: imageUrl,
+            sizes: normalizeStringList(itemData.sizes),
+            colors: normalizeStringList(itemData.colors),
         };
 
         const { data, error } = await supabase
@@ -238,6 +432,8 @@ export class AdminItemsService {
             }
         }
         if (updates.image_url !== undefined) patch.image_url = updates.image_url || null;
+        if (updates.sizes !== undefined) patch.sizes = normalizeStringList(updates.sizes);
+        if (updates.colors !== undefined) patch.colors = normalizeStringList(updates.colors);
 
         if (Object.keys(patch).length === 0) {
             return { success: false, message: 'No fields to update' };
