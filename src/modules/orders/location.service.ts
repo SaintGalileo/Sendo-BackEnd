@@ -58,8 +58,14 @@ export type MultiStoreLeg = {
 };
 
 export type MultiStorePricing = {
-    /** Pickup order: closest-to-customer first, then remaining stores. */
-    orderedStores: Array<MultiStoreStop & { sequence: number; distance_to_customer_km: number }>;
+    /** Pickup order: closest-to-courier first (fallback without GPS: end at closest-to-customer). */
+    orderedStores: Array<
+        MultiStoreStop & {
+            sequence: number;
+            distance_to_customer_km: number;
+            distance_to_courier_km?: number | null;
+        }
+    >;
     legs: MultiStoreLeg[];
     pickupFee: number;
     interStoreFee: number;
@@ -331,7 +337,9 @@ export class LocationService {
 
     /**
      * One courier multi-store trip for POS carts spanning several merchants.
-     * Order: closest store to the customer first, then remaining stores, then dropoff once.
+     * Order: closest store to the courier first, then remaining stores, then dropoff once.
+     * Without courier GPS: visit farther-from-customer stores first and end at the closest
+     * (short final dropoff), with a single flat pickup into the first stop.
      * Fee = one pickup (flat or courier→first) + store→store hops + one last-store→customer dropoff.
      */
     async calculateMultiStoreTrip(
@@ -362,12 +370,22 @@ export class LocationService {
             throw new Error('No stores with valid map coordinates');
         }
 
+        const hasCourier = isValidLatLng(courierPoint);
         const orderedStores = list
             .map((store) => ({
                 ...store,
                 distance_to_customer_km: round2(haversineDistanceKm(store.point, customerPoint)),
+                distance_to_courier_km: hasCourier
+                    ? round2(haversineDistanceKm(courierPoint, store.point))
+                    : null,
             }))
-            .sort((a, b) => a.distance_to_customer_km - b.distance_to_customer_km)
+            .sort((a, b) => {
+                if (hasCourier) {
+                    return (a.distance_to_courier_km ?? 0) - (b.distance_to_courier_km ?? 0);
+                }
+                // No courier GPS: end at the store closest to the customer.
+                return b.distance_to_customer_km - a.distance_to_customer_km;
+            })
             .map((store, index) => ({ ...store, sequence: index + 1 }));
 
         const first = orderedStores[0];

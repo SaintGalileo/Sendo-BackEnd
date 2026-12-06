@@ -465,6 +465,7 @@ export class AdminOrdersService {
             }
 
             let courierPoint: { lat: number; lng: number } | null = null;
+            let resolvedCourierId: string | null = input.courier_id ? String(input.courier_id) : null;
             if (input.courier_id) {
                 const { data: loc } = await supabase
                     .from('courier_locations')
@@ -472,6 +473,25 @@ export class AdminOrdersService {
                     .eq('courier_id', input.courier_id)
                     .maybeSingle();
                 courierPoint = parseLatLng(loc?.lat, loc?.lng);
+            }
+            // Prefer a live courier near the store cluster so route starts at the closest store to them.
+            if (!courierPoint && stores.length) {
+                const center = {
+                    lat: stores.reduce((sum, s) => sum + s.point.lat, 0) / stores.length,
+                    lng: stores.reduce((sum, s) => sum + s.point.lng, 0) / stores.length,
+                };
+                try {
+                    const ranked = await locationService.rankEligibleCouriersForMerchant(center, {
+                        limit: 1,
+                    });
+                    const best = ranked?.[0];
+                    if (best?.location) {
+                        courierPoint = best.location;
+                        resolvedCourierId = best.courierId || resolvedCourierId;
+                    }
+                } catch {
+                    // Flat pickup fallback still works without live courier GPS.
+                }
             }
 
             const trip = await locationService.calculateMultiStoreTrip(
@@ -496,6 +516,7 @@ export class AdminOrdersService {
                     includes_courier_pickup: trip.includesPickupLeg,
                     used_pickup_flat_fee: Boolean(trip.usedPickupFlatFee),
                     pickup_flat_fee: trip.pickupFlatFee || 0,
+                    courier_id: resolvedCourierId,
                     address_label: addressLabel,
                     merchant_name: first?.name,
                     merchant_id: first?.id,
@@ -505,6 +526,7 @@ export class AdminOrdersService {
                         store_name: s.name,
                         sequence: s.sequence,
                         distance_to_customer_km: s.distance_to_customer_km,
+                        distance_to_courier_km: s.distance_to_courier_km ?? null,
                     })),
                     legs: trip.legs,
                     allocations: trip.allocations,
