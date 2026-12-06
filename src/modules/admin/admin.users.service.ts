@@ -153,12 +153,16 @@ export class AdminUsersService {
             };
         }
 
-        let query = this.applyCustomerFilters(
-            supabase.from('users').select('*', { count: 'exact' }),
-            proUserIds,
-        )
-            .order('created_at', { ascending: false })
-            .range(offset, offset + limit - 1);
+        // Browse list stays "pure customers". Identity search includes dual-role
+        // accounts (admin / courier / merchant who also use the consumer app).
+        let query = search
+            ? supabase.from('users').select('*', { count: 'exact' })
+            : this.applyCustomerFilters(
+                  supabase.from('users').select('*', { count: 'exact' }),
+                  proUserIds,
+              );
+
+        query = query.order('created_at', { ascending: false }).range(offset, offset + limit - 1);
 
         if (zoneUserIds) {
             query = query.in('id', zoneUserIds);
@@ -169,6 +173,8 @@ export class AdminUsersService {
                 /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
             const digits = search.replace(/\D/g, '');
             const looksLikePhone = digits.length >= 7 && /^[\d+\-\s()]+$/.test(search);
+            const escapeFilter = (value: string) =>
+                value.replace(/[%_,.()]/g, (ch) => `\\${ch}`);
             if (uuidRe.test(search)) {
                 query = query.eq('id', search);
             } else if (search.includes('@')) {
@@ -184,19 +190,23 @@ export class AdminUsersService {
                     variants.add(`+234${digits.slice(1)}`);
                 }
                 query = query.or(
-                    [...variants].map((v) => `phone.ilike.%${v}%`).join(','),
+                    [...variants]
+                        .map((v) => `phone.ilike.%${escapeFilter(v)}%`)
+                        .join(','),
                 );
             } else {
                 const tokens = search.split(/\s+/).filter(Boolean).slice(0, 3);
+                const full = escapeFilter(search);
                 const clauses = [
-                    `first_name.ilike.%${search}%`,
-                    `last_name.ilike.%${search}%`,
-                    `phone.ilike.%${search}%`,
-                    `email.ilike.%${search}%`,
+                    `first_name.ilike.%${full}%`,
+                    `last_name.ilike.%${full}%`,
+                    `phone.ilike.%${full}%`,
+                    `email.ilike.%${full}%`,
                 ];
-                // "Ada Okon" should match first_name=Ada + last_name=Okon (either order).
+                // "Ada Okon" / "Enwọñọ Ntuk" → match first+last either order.
                 if (tokens.length >= 2) {
-                    const [a, b] = tokens;
+                    const a = escapeFilter(tokens[0]);
+                    const b = escapeFilter(tokens[1]);
                     clauses.push(
                         `and(first_name.ilike.%${a}%,last_name.ilike.%${b}%)`,
                         `and(first_name.ilike.%${b}%,last_name.ilike.%${a}%)`,
@@ -228,12 +238,8 @@ export class AdminUsersService {
             return { success: false, message: 'Invalid customer id', data: null };
         }
 
-        const { data, error } = await supabase
-            .from('users')
-            .select('*')
-            .eq('id', id)
-            .eq('is_admin', false)
-            .single();
+        // Explicit id lookup — allow dual-role accounts (admin who also orders as a customer).
+        const { data, error } = await supabase.from('users').select('*').eq('id', id).single();
 
         if (error) return { success: false, message: error.message, data: null };
 
