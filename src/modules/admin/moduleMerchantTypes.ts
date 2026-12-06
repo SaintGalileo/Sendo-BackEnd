@@ -32,20 +32,41 @@ export type MerchantType = (typeof COMMERCIAL_MERCHANT_TYPES)[number];
 const COMMERCIAL_SET = new Set(COMMERCIAL_MERCHANT_TYPES as readonly string[]);
 
 /**
+ * Legacy + canonical `merchants.type` values for a module id.
+ * Consumer discovery already expands aliases; admin scope must too or
+ * filtered product/store lists come back empty for older rows.
+ */
+const MODULE_TYPE_ALIASES: Record<string, string[]> = {
+    food_restaurant: ['food_restaurant', 'restaurant', 'food'],
+    supermarket_groceries: ['supermarket_groceries', 'grocery', 'groceries', 'supermarket'],
+    bakery_confectionery: ['bakery_confectionery', 'bakery'],
+    pharmacy_healthcare: ['pharmacy_healthcare', 'pharmacy'],
+    alcohol_beverages: ['alcohol_beverages', 'wine', 'drinks', 'alcohol'],
+    fashion_clothing: ['fashion_clothing', 'fashion', 'clothing'],
+    electronics_gadgets: ['electronics_gadgets', 'electronics'],
+    phones_computers: ['phones_computers', 'phones', 'computers'],
+    home_living: ['home_living', 'home'],
+    other: ['other', 'store'],
+};
+
+/**
  * Map admin module → merchants.type values used for list/dashboard filters.
- * Missing module → null (no type filter). parcel/rental → null (special paths).
+ * Missing / "all" → null (no type filter; same as reports).
+ * parcel/rental → null (special paths).
  */
 export function moduleToMerchantTypes(
     moduleId: string | null | undefined,
-): MerchantType[] | null {
+): string[] | null {
     if (moduleId == null || String(moduleId).trim() === '') return null;
     const id = String(moduleId).toLowerCase();
-    if (id === 'all') return [...COMMERCIAL_MERCHANT_TYPES];
+    // "All modules" must not restrict by type — otherwise legacy rows fall out.
+    if (id === 'all') return null;
 
     // Special paths: parcel/rental do not restrict merchant.type.
     if (id === 'parcel' || id === 'rental') return null;
 
-    if (COMMERCIAL_SET.has(id)) return [id as MerchantType];
+    if (MODULE_TYPE_ALIASES[id]) return MODULE_TYPE_ALIASES[id];
+    if (COMMERCIAL_SET.has(id)) return [id];
     return null;
 }
 

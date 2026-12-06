@@ -36,6 +36,7 @@ function uncategorizedCategoryId(merchantId: string) {
 export interface ItemFilters {
     search?: string;
     store_id?: string;
+    merchant_id?: string;
     module?: string;
     city?: string;
     state?: string;
@@ -78,10 +79,18 @@ export class AdminItemsService {
             .order('created_at', { ascending: false })
             .range(offset, offset + limit - 1);
 
-        if (filters.store_id) {
-            query = query.eq('merchant_id', filters.store_id);
-        }
-        if (merchantIds) {
+        const storeId = String(filters.store_id || filters.merchant_id || '').trim();
+        if (storeId) {
+            // Explicit store wins; still require it to sit inside the active scope when scoped.
+            if (merchantIds && !merchantIds.includes(storeId)) {
+                return {
+                    success: true,
+                    data: [],
+                    pagination: { page, limit, total: 0, totalPages: 0 },
+                };
+            }
+            query = query.eq('merchant_id', storeId);
+        } else if (merchantIds) {
             query = query.in('merchant_id', merchantIds);
         }
         if (filters.search) {

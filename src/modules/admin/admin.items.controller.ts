@@ -7,10 +7,11 @@ const service = new AdminItemsService();
 
 export class AdminItemsController {
     async listItems(req: Request, res: Response) {
-        const { search, store_id, module, city, state, zone, page, limit } = req.query;
+        const { search, store_id, merchant_id, module, city, state, zone, page, limit } = req.query;
         const result = await service.listItems({
             search: search as string,
-            store_id: store_id as string,
+            store_id: (store_id || merchant_id) as string,
+            merchant_id: merchant_id as string,
             module: module as string,
             city: city as string,
             state: state as string,
