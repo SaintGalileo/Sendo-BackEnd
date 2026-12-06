@@ -36,6 +36,7 @@ function overview(): GmOverview {
     outstanding_work: null,
     blockers: null,
     next_week_priorities: 'Sign 5 merchants',
+    sunday_extras: 'Called one merchant',
     created_at: '2026-12-01T00:00:00Z',
     updated_at: '2026-12-06T21:30:00Z',
   };
@@ -173,6 +174,23 @@ describe('weekly export', () => {
     expect(cell(1, 'Late')).toBe('');
     expect(cell(1, 'Orders completed (city)')).toBe('');
     expect(cell(1, 'GM targets done')).toBe('');
+  });
+
+  it('exports Sunday extras on the combined weekly sheet', () => {
+    expect(table.headers).toContain('Sunday extras');
+    expect(cell(0, 'Sunday extras')).toBe('Called one merchant');
+  });
+
+  it('uses Engineer-only columns when the overview is filtered to engineers', () => {
+    const data = overview();
+    data.filters.role = 'engineer';
+    data.people = data.people.filter((p) => p.pulseRole === 'engineer');
+    const eng = buildExportTable(data, 'weekly');
+    expect(eng.headers).toContain('Task status');
+    expect(eng.headers).toContain('Sunday extras');
+    expect(eng.headers).not.toContain('Merchants contacted');
+    expect(eng.headers).not.toContain('Social Media post count');
+    expect(eng.rows[0][eng.headers.indexOf('Task status')]).toMatch(/Exports/);
   });
 
   it('no longer exports couriers verified or the combined reflection box', () => {

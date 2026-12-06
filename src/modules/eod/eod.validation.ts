@@ -16,6 +16,7 @@ import {
   MAX_DAILY_ISSUES_TEXT,
   MAX_REPORT_RANGE_DAYS,
   MAX_WEEKLY_COUNT,
+  MIN_WEEKLY_REFLECTION_CHARS,
   NONE_TEXT,
   PRIORITY_STATUSES,
   PULSE_ROLES,
@@ -94,31 +95,107 @@ const weeklyIssueSchema = Joi.object({
   recurring: Joi.boolean().strict().default(false),
 });
 
+const socialLink = Joi.string()
+  .trim()
+  .uri({ scheme: ['http', 'https'] })
+  .max(500)
+  .messages({
+    'string.uri': 'Each social media link must be a valid http or https URL.',
+  });
+
+const submittedReflection = Joi.string()
+  .trim()
+  .min(MIN_WEEKLY_REFLECTION_CHARS)
+  .max(4000)
+  .required()
+  .messages({
+    'string.min': `Write at least ${MIN_WEEKLY_REFLECTION_CHARS} characters so the report is useful.`,
+    'string.empty': `Write at least ${MIN_WEEKLY_REFLECTION_CHARS} characters so the report is useful.`,
+    'any.required': `Write at least ${MIN_WEEKLY_REFLECTION_CHARS} characters so the report is useful.`,
+  });
+
+const sundayExtras = optionalText(4000);
+
 export const cityAdminWeeklySchema = Joi.object({
   version: Joi.number().integer().min(1).strict(),
   status: Joi.string().valid(...WEEKLY_STATUSES).default('draft'),
-  social_media_post_count: weeklyCount.empty('').allow(null).default(null),
-  social_media_links: Joi.array()
-    .items(Joi.string().trim().uri({ scheme: ['http', 'https'] }).max(500))
-    .max(50)
-    .default([]),
-  // Issues faced this week. `recurring` marks an issue that was already flagged earlier in the week.
+  social_media_post_count: Joi.when('status', {
+    is: 'submitted',
+    then: weeklyCount.required().messages({
+      'any.required': 'Enter how many social media posts you made (0 is fine).',
+    }),
+    otherwise: weeklyCount.empty('').allow(null).default(null),
+  }),
+  social_media_links: Joi.array().items(socialLink).max(50).default([]),
   weekly_issues: Joi.array().items(weeklyIssueSchema).max(30).default([]),
-  what_i_tried: optionalText(4000),
-  what_worked: optionalText(4000),
-  what_did_not_work: optionalText(4000),
-  slowed_progress: optionalText(4000),
-  // Targets and priorities for the new week.
-  next_week_priorities: optionalText(4000),
+  what_i_tried: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  what_worked: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  what_did_not_work: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  slowed_progress: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  next_week_priorities: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  sunday_extras: sundayExtras,
+}).custom((value, helpers) => {
+  const count = value.social_media_post_count;
+  const links = Array.isArray(value.social_media_links) ? value.social_media_links : [];
+  if (count === null || count === undefined) {
+    if (links.length > 0) {
+      return helpers.message({
+        custom: 'Enter the social media post count before adding links, or clear the links.',
+      });
+    }
+    return value;
+  }
+  if (links.length !== count) {
+    return helpers.message({
+      custom: `Add exactly ${count} social media link${count === 1 ? '' : 's'} — one valid URL per post.`,
+    });
+  }
+  return value;
 });
 
 export const engineerWeeklySchema = Joi.object({
   version: Joi.number().integer().min(1).strict(),
   status: Joi.string().valid(...WEEKLY_STATUSES).default('draft'),
-  task_status: Joi.array().items(taskStatusSchema).max(50).default([]),
-  outstanding_work: optionalText(4000),
-  blockers: optionalText(4000),
-  next_week_priorities: optionalText(4000),
+  task_status: Joi.when('status', {
+    is: 'submitted',
+    then: Joi.array()
+      .items(taskStatusSchema)
+      .min(1)
+      .max(50)
+      .required()
+      .messages({
+        'array.min': 'Add at least one task for this week before submitting.',
+        'any.required': 'Add at least one task for this week before submitting.',
+      }),
+    otherwise: Joi.array().items(taskStatusSchema).max(50).default([]),
+  }),
+  next_week_priorities: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  sunday_extras: sundayExtras,
+  // outstanding_work / blockers are legacy — not accepted on write (avoids nulling history).
 });
 
 export const priorityCreateSchema = Joi.object({

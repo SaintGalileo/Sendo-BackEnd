@@ -128,6 +128,157 @@ function recurringCount(report: WeeklyReport | null): number | string {
 }
 
 function weeklyTable(overview: GmOverview): ExportTable {
+  const role = overview.filters.role;
+  const engineerOnly = role === 'engineer';
+  const cityOnly = role === 'city_admin';
+
+  if (engineerOnly) {
+    return engineerWeeklyTable(overview);
+  }
+  if (cityOnly) {
+    return cityAdminWeeklyTable(overview);
+  }
+  // Mixed / unfiltered: keep a combined column set so both roles export in one sheet.
+  return combinedWeeklyTable(overview);
+}
+
+function baseWeekRow(
+  person: PersonSummary,
+  week: PersonSummary['weeks'][number],
+  overview: GmOverview,
+): { roll: ReturnType<typeof personWeekRollup>; r: WeeklyReport | null; cells: CsvCell[] } {
+  const roll = personWeekRollup(person, week.weekStart, overview.pulses, overview);
+  const r = week.report;
+  return {
+    roll,
+    r,
+    cells: [
+      week.weekStart,
+      saturdayOf(week.weekStart),
+      person.displayName,
+      ROLE_LABEL[person.pulseRole] ?? person.pulseRole,
+      text(person.city),
+      week.status,
+      r?.submitted_late ? 'Late' : '',
+    ],
+  };
+}
+
+function engineerWeeklyTable(overview: GmOverview): ExportTable {
+  const headers = [
+    'Week start (Mon, WAT)',
+    'Week end (Sat, WAT)',
+    'Name',
+    'Role',
+    'City',
+    'Weekly status',
+    'Late',
+    'Expected days',
+    'Submitted days',
+    'Task status',
+    'Targets and priorities for next week',
+    'Sunday extras',
+    'GM targets done',
+    'Weekly report version',
+    'Submitted at (UTC)',
+  ];
+  const rows: CsvCell[][] = [];
+  for (const person of overview.people) {
+    for (const week of person.weeks) {
+      const { roll, r, cells } = baseWeekRow(person, week, overview);
+      rows.push([
+        ...cells,
+        roll.expectedDays,
+        roll.submittedDays,
+        taskStatusText(r),
+        text(r?.next_week_priorities),
+        text(r?.sunday_extras),
+        week.targets.total > 0 ? `${week.targets.done} of ${week.targets.total}` : '',
+        r?.version ?? '',
+        r?.submitted_at ?? '',
+      ]);
+    }
+  }
+  return {
+    dataset: 'weekly',
+    title: 'EOD Pulse: weekly reports (Engineer)',
+    subtitle: `${overview.filters.from} to ${overview.filters.to} (West African Time)`,
+    headers,
+    rows,
+    widths: [8, 8, 10, 8, 6, 6, 4, 5, 5, 14, 14, 10, 6, 5, 9],
+  };
+}
+
+function cityAdminWeeklyTable(overview: GmOverview): ExportTable {
+  const headers = [
+    'Week start (Mon, WAT)',
+    'Week end (Sat, WAT)',
+    'Name',
+    'Role',
+    'City',
+    'Weekly status',
+    'Late',
+    'Expected days',
+    'Submitted days',
+    'Merchants contacted',
+    'Merchants signed up',
+    'Couriers contacted',
+    'Couriers recruited',
+    'Orders completed (city)',
+    'Social Media post count',
+    'Social Media links',
+    'Issues faced',
+    'Recurring issues',
+    'What I tried',
+    'What worked',
+    'What did not work',
+    'What slowed me down',
+    'Targets and priorities for next week',
+    'Sunday extras',
+    'GM targets done',
+    'Weekly report version',
+    'Submitted at (UTC)',
+  ];
+  const rows: CsvCell[][] = [];
+  for (const person of overview.people) {
+    for (const week of person.weeks) {
+      const { roll, r, cells } = baseWeekRow(person, week, overview);
+      rows.push([
+        ...cells,
+        roll.expectedDays,
+        roll.submittedDays,
+        roll.merchants_contacted ?? '',
+        roll.merchants_signed_up ?? '',
+        roll.couriers_contacted ?? '',
+        roll.couriers_recruited ?? '',
+        week.ordersCompleted ?? '',
+        r?.social_media_post_count ?? '',
+        r?.social_media_links?.length ? r.social_media_links.join(' | ') : '',
+        issuesText(r),
+        recurringCount(r),
+        text(r?.what_i_tried),
+        text(r?.what_worked),
+        text(r?.what_did_not_work),
+        text(r?.slowed_progress),
+        text(r?.next_week_priorities),
+        text(r?.sunday_extras),
+        week.targets.total > 0 ? `${week.targets.done} of ${week.targets.total}` : '',
+        r?.version ?? '',
+        r?.submitted_at ?? '',
+      ]);
+    }
+  }
+  return {
+    dataset: 'weekly',
+    title: 'EOD Pulse: weekly reports (City Admin)',
+    subtitle: `${overview.filters.from} to ${overview.filters.to} (West African Time)`,
+    headers,
+    rows,
+    widths: [8, 8, 10, 8, 6, 6, 4, 5, 5, 6, 6, 6, 6, 6, 5, 10, 12, 5, 10, 10, 10, 10, 12, 8, 6, 5, 9],
+  };
+}
+
+function combinedWeeklyTable(overview: GmOverview): ExportTable {
   const headers = [
     'Week start (Mon, WAT)',
     'Week end (Sat, WAT)',
@@ -153,6 +304,7 @@ function weeklyTable(overview: GmOverview): ExportTable {
     'What slowed me down',
     'Task status',
     'Targets and priorities for next week',
+    'Sunday extras',
     'GM targets done',
     'Weekly report version',
     'Submitted at (UTC)',
@@ -160,16 +312,9 @@ function weeklyTable(overview: GmOverview): ExportTable {
   const rows: CsvCell[][] = [];
   for (const person of overview.people) {
     for (const week of person.weeks) {
-      const roll = personWeekRollup(person, week.weekStart, overview.pulses, overview);
-      const r = week.report;
+      const { roll, r, cells } = baseWeekRow(person, week, overview);
       rows.push([
-        week.weekStart,
-        saturdayOf(week.weekStart),
-        person.displayName,
-        ROLE_LABEL[person.pulseRole] ?? person.pulseRole,
-        text(person.city),
-        week.status,
-        r?.submitted_late ? 'Late' : '',
+        ...cells,
         roll.expectedDays,
         roll.submittedDays,
         roll.merchants_contacted ?? '',
@@ -187,6 +332,7 @@ function weeklyTable(overview: GmOverview): ExportTable {
         text(r?.slowed_progress),
         taskStatusText(r),
         text(r?.next_week_priorities),
+        text(r?.sunday_extras),
         week.targets.total > 0 ? `${week.targets.done} of ${week.targets.total}` : '',
         r?.version ?? '',
         r?.submitted_at ?? '',
@@ -199,7 +345,7 @@ function weeklyTable(overview: GmOverview): ExportTable {
     subtitle: `${overview.filters.from} to ${overview.filters.to} (West African Time)`,
     headers,
     rows,
-    widths: [8, 8, 10, 8, 6, 6, 4, 5, 5, 6, 6, 6, 6, 6, 5, 10, 12, 5, 10, 10, 10, 10, 12, 12, 6, 5, 9],
+    widths: [8, 8, 10, 8, 6, 6, 4, 5, 5, 6, 6, 6, 6, 6, 5, 10, 12, 5, 10, 10, 10, 10, 12, 12, 8, 6, 5, 9],
   };
 }
 

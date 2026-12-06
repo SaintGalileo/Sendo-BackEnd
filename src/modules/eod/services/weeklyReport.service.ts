@@ -43,11 +43,24 @@ export interface WeeklyReport {
   outstanding_work: string | null;
   blockers: string | null;
   next_week_priorities: string | null;
+  /** Optional notes when work happened on Sunday (review day). */
+  sunday_extras: string | null;
   created_at: string;
   updated_at: string;
 }
 
 const WEEKLY_COLUMNS = '*';
+
+/** Drop undefined keys and legacy write fields so updates never wipe outstanding_work/blockers. */
+function stripUnsetWeeklyFields(fields: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined) continue;
+    if (key === 'outstanding_work' || key === 'blockers') continue;
+    next[key] = value;
+  }
+  return next;
+}
 
 /**
  * Returns the reason a week cannot be recorded, or null when it can. A roster member records only the
@@ -109,10 +122,12 @@ export async function saveOwnWeeklyReport(
     });
   }
 
+  const fields = stripUnsetWeeklyFields(args.fields);
+
   if (!existing) {
     const { data, error } = await client
       .from('weekly_reports')
-      .insert({ user_id: args.userId, week_start_date: args.weekStart, ...args.fields })
+      .insert({ user_id: args.userId, week_start_date: args.weekStart, ...fields })
       .select(WEEKLY_COLUMNS)
       .single();
     if (error) throw toEodError(error);
@@ -127,7 +142,7 @@ export async function saveOwnWeeklyReport(
 
   const { data, error } = await client
     .from('weekly_reports')
-    .update(args.fields)
+    .update(fields)
     .eq('id', existing.id)
     .eq('version', args.expectedVersion)
     .select(WEEKLY_COLUMNS)

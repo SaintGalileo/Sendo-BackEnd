@@ -42,6 +42,8 @@ export const MAX_COUNT = 100000;
 export const MAX_WEEKLY_COUNT = 1000;
 export const NONE_TEXT = 'None';
 export const MAX_REPORT_RANGE_DAYS = 366;
+/** Minimum characters for City Admin / Engineer weekly reflection fields on submit. */
+export const MIN_WEEKLY_REFLECTION_CHARS = 40;
 
 /**
  * Launch floor: no report may be dated before this day (Lagos). A daily pulse is dated by its
