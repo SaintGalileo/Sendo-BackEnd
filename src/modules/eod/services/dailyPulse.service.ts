@@ -78,6 +78,24 @@ export async function listOwnPulses(client: SupabaseClient, from: string, to: st
   return (data ?? []) as DailyPulse[];
 }
 
+/** GM / reader: pulses for one user in a date range (RLS still applies). */
+export async function listPulsesForUser(
+  client: SupabaseClient,
+  userId: string,
+  from: string,
+  to: string,
+): Promise<DailyPulse[]> {
+  const { data, error } = await client
+    .from('daily_pulses')
+    .select(PULSE_COLUMNS)
+    .eq('user_id', userId)
+    .gte('report_date', from)
+    .lte('report_date', to)
+    .order('report_date', { ascending: true });
+  if (error) throw toEodError(error);
+  return (data ?? []) as DailyPulse[];
+}
+
 export interface CityAdminPulseValues {
   merchants_contacted: number;
   merchants_signed_up: number;

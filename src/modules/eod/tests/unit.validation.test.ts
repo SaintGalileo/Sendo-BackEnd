@@ -139,9 +139,14 @@ describe('weekly report validation', () => {
   });
 
   it('accepts only http and https links and caps the number of links', () => {
-    expectFail(validateWith(cityAdminWeeklySchema, { social_media_links: ['javascript:alert(1)'] }));
-    expectFail(validateWith(cityAdminWeeklySchema, { social_media_links: Array(51).fill('https://example.com/p') }));
-    const ok = expectOk(validateWith(cityAdminWeeklySchema, { social_media_links: ['https://www.instagram.com/p/abc'] }));
+    expectFail(validateWith(cityAdminWeeklySchema, { social_media_post_count: 1, social_media_links: ['javascript:alert(1)'] }));
+    expectFail(validateWith(cityAdminWeeklySchema, { social_media_post_count: 51, social_media_links: Array(51).fill('https://example.com/p') }));
+    const ok = expectOk(
+      validateWith(cityAdminWeeklySchema, {
+        social_media_post_count: 1,
+        social_media_links: ['https://www.instagram.com/p/abc'],
+      }),
+    );
     expect(ok.social_media_links).toEqual(['https://www.instagram.com/p/abc']);
   });
 
@@ -170,6 +175,88 @@ describe('weekly report validation', () => {
       }),
     );
     expect(ok.task_status[0].note).toBe('Waiting on the payment provider');
+  });
+
+  const longEnough = 'x'.repeat(40);
+
+  it('requires reflections, next-week priorities, and N matching links when City Admin submits', () => {
+    const short = expectFail(
+      validateWith(cityAdminWeeklySchema, {
+        status: 'submitted',
+        social_media_post_count: 0,
+        what_i_tried: 'short',
+        what_worked: longEnough,
+        what_did_not_work: longEnough,
+        slowed_progress: longEnough,
+        next_week_priorities: longEnough,
+      }),
+    );
+    expect(short.join(' ')).toMatch(/at least 40/i);
+
+    const mismatch = expectFail(
+      validateWith(cityAdminWeeklySchema, {
+        status: 'submitted',
+        social_media_post_count: 2,
+        social_media_links: ['https://example.com/a'],
+        what_i_tried: longEnough,
+        what_worked: longEnough,
+        what_did_not_work: longEnough,
+        slowed_progress: longEnough,
+        next_week_priorities: longEnough,
+      }),
+    );
+    expect(mismatch.join(' ')).toMatch(/exactly 2/i);
+
+    const ok = expectOk(
+      validateWith(cityAdminWeeklySchema, {
+        status: 'submitted',
+        social_media_post_count: 2,
+        social_media_links: ['https://example.com/a', 'https://example.com/b'],
+        what_i_tried: longEnough,
+        what_worked: longEnough,
+        what_did_not_work: longEnough,
+        slowed_progress: longEnough,
+        next_week_priorities: longEnough,
+        sunday_extras: 'Fixed a merchant call',
+      }),
+    );
+    expect(ok.sunday_extras).toBe('Fixed a merchant call');
+  });
+
+  it('allows a City Admin draft with blank reflections, still matching link count when set', () => {
+    expectOk(validateWith(cityAdminWeeklySchema, { status: 'draft' }));
+    expectFail(
+      validateWith(cityAdminWeeklySchema, {
+        status: 'draft',
+        social_media_post_count: 1,
+        social_media_links: [],
+      }),
+    );
+  });
+
+  it('requires at least one task and next-week priorities when Engineer submits', () => {
+    expectFail(validateWith(engineerWeeklySchema, { status: 'submitted', task_status: [] }));
+    expectFail(
+      validateWith(engineerWeeklySchema, {
+        status: 'submitted',
+        task_status: [{ title: 'Ship', status: 'done' }],
+        next_week_priorities: 'short',
+      }),
+    );
+    const ok = expectOk(
+      validateWith(engineerWeeklySchema, {
+        status: 'submitted',
+        task_status: [{ title: 'Ship', status: 'done' }],
+        next_week_priorities: longEnough,
+        sunday_extras: null,
+      }),
+    );
+    expect(ok.task_status).toHaveLength(1);
+  });
+
+  it('rejects legacy outstanding_work and blockers on Engineer weekly writes', () => {
+    expectFail(validateWith(engineerWeeklySchema, { outstanding_work: 'still open' }));
+    expectFail(validateWith(engineerWeeklySchema, { blockers: 'waiting' }));
   });
 });
 

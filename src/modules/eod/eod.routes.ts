@@ -35,7 +35,7 @@ import {
   weekStartParam,
 } from './eod.validation';
 import { loadRosterMember } from './services/gmEdit.service';
-import { lagosDateOf } from './lagosTime';
+import { lagosDateOf, saturdayOf } from './lagosTime';
 import { sinceLaunchWindow, computeCoverage, priorityTiming } from './coverage';
 import {
   assertReportingDateAllowed,
@@ -43,6 +43,7 @@ import {
   EngineerPulseValues,
   getPulseForUser,
   listOwnPulses,
+  listPulsesForUser,
   pulseDateProblem,
   upsertOwnPulse,
 } from './services/dailyPulse.service';
@@ -547,12 +548,15 @@ eodRouter.get(
     const member = await loadRosterMember(ctx.client, userId.value);
     if (!member) throw new EodHttpError(404, 'That person is not on the EOD roster.');
     const report = await getWeeklyReportForUser(ctx.client, userId.value, week.value);
+    const weekEnd = saturdayOf(week.value);
+    const dailyEntries = await listPulsesForUser(ctx.client, userId.value, week.value, weekEnd);
     res.json({
       success: true,
       data: {
         member,
         weekStart: week.value,
         report,
+        dailyEntries,
         editableReason: weekProblem(week.value, new Date(), { gm: true }),
       },
     });

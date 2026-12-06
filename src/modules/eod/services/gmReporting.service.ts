@@ -60,6 +60,7 @@ export interface TrendPoint {
   couriers_contacted: number | null;
   couriers_recruited: number | null;
   orders_completed: number | null;
+  engineer_entries: number | null;
 }
 
 export interface Flag {
@@ -131,6 +132,8 @@ const CITY_ADMIN_METRICS = [
 ] as const;
 
 const METRIC_LABELS: Record<string, string> = {
+  engineer_entries: 'Engineer daily entries',
+  submittedDays: 'Submitted daily entries',
   merchants_contacted: 'Merchants Contacted',
   merchants_signed_up: 'Merchants Signed Up',
   couriers_contacted: 'Couriers Contacted',
@@ -182,8 +185,19 @@ export async function loadRoster(client: SupabaseClient, filters: Partial<Report
     .select('id, user_id, pulse_role, city, display_name, active')
     .order('display_name', { ascending: true });
   if (filters.personUserId) query = query.eq('user_id', filters.personUserId);
-  if (filters.city) query = query.eq('city', filters.city);
   if (filters.pulseRole) query = query.eq('pulse_role', filters.pulseRole);
+  // City filter: City Admins in that city. When role is empty or engineer, keep engineers
+  // (city is null) alongside city-filtered admins.
+  if (filters.city) {
+    if (filters.pulseRole === 'city_admin') {
+      query = query.eq('city', filters.city);
+    } else if (filters.pulseRole === 'engineer') {
+      // Engineers have no city; city filter alone would drop them.
+      query = query.is('city', null);
+    } else {
+      query = query.or(`city.eq.${filters.city},pulse_role.eq.engineer`);
+    }
+  }
   const { data, error } = await query;
   if (error) throw toEodError(error);
   return (data ?? []) as RosterMember[];
@@ -407,32 +421,44 @@ export async function buildGmOverview(
     const start = weekStart > filters.from ? weekStart : filters.from;
     const end = weekEnd < filters.to ? weekEnd : filters.to;
     const weekPulses = pulses.filter((p) => p.report_date >= weekStart && p.report_date <= weekEnd);
+    const cityAdminPulses = weekPulses.filter((p) => p.pulse_role === 'city_admin');
+    const engineerPulses = weekPulses.filter((p) => p.pulse_role === 'engineer');
     const cityOrderValues = ordersCities.map((c) => orders.get(`${c}|${weekStart}`) ?? null);
     return {
       weekStart,
       weekEnd,
       expectedDays: start <= end ? expectedReportingDaysBetween(start, end).length : 0,
       submittedDays: weekPulses.length,
-      merchants_contacted: sumOrNull(weekPulses.map((p) => p.merchants_contacted)),
-      merchants_signed_up: sumOrNull(weekPulses.map((p) => p.merchants_signed_up)),
-      couriers_contacted: sumOrNull(weekPulses.map((p) => p.couriers_contacted)),
-      couriers_recruited: sumOrNull(weekPulses.map((p) => p.couriers_recruited)),
+      merchants_contacted: sumOrNull(cityAdminPulses.map((p) => p.merchants_contacted)),
+      merchants_signed_up: sumOrNull(cityAdminPulses.map((p) => p.merchants_signed_up)),
+      couriers_contacted: sumOrNull(cityAdminPulses.map((p) => p.couriers_contacted)),
+      couriers_recruited: sumOrNull(cityAdminPulses.map((p) => p.couriers_recruited)),
       orders_completed: sumOrNull(cityOrderValues),
+      engineer_entries: engineerPulses.length ? engineerPulses.length : null,
     };
   });
 
   const trendSeries = (key: keyof TrendPoint) => trend.map((t) => t[key] as number | null);
-  const metricKeys = [...CITY_ADMIN_METRICS, 'orders_completed'] as const;
+  const roleFilter = filters.pulseRole;
+  const metricKeys: string[] =
+    roleFilter === 'engineer'
+      ? ['engineer_entries', 'submittedDays']
+      : roleFilter === 'city_admin'
+        ? [...CITY_ADMIN_METRICS, 'orders_completed']
+        : [...CITY_ADMIN_METRICS, 'orders_completed', 'engineer_entries'];
   const metrics: SummaryMetric[] = metricKeys.map((key) => {
-    const series = trendSeries(key);
-    const value = sumOrNull(series);
+    const series = trendSeries(key as keyof TrendPoint);
+    const value =
+      key === 'submittedDays'
+        ? series.reduce<number | null>((acc, n) => (typeof n === 'number' ? (acc ?? 0) + n : acc), null)
+        : sumOrNull(series);
     let source: MetricSource = 'missing';
     if (key === 'orders_completed') {
       source = value === null ? 'unavailable' : 'calculated';
     } else if (value !== null) {
       source = 'submitted';
     }
-    return { key, label: METRIC_LABELS[key], value, source, change: changeBetweenLastTwo(series) };
+    return { key, label: METRIC_LABELS[key] ?? key, value, source, change: changeBetweenLastTwo(series) };
   });
 
   const missingDays = people
