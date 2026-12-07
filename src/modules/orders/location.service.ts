@@ -10,7 +10,8 @@ export const BASE_BICYCLE_FEE = 1000;
 export const PER_KM_DELIVERY_FEE = 100;
 export const DELIVERY_SURCHARGE = 300;
 export const COURIER_EARNING_SHARE = 0.8;
-export const MAX_NEAREST_COURIER_PICKUP_KM = 30;
+export const MAX_NEAREST_COURIER_PICKUP_KM = 22;
+export const MAX_BICYCLE_PICKUP_KM = 10;
 
 export type DeliveryRideType = 'bike' | 'bicycle';
 
@@ -240,13 +241,15 @@ export class LocationService {
             limit?: number;
         },
     ): Promise<RankedCourierCandidate[]> {
-        const maxDistanceKm = Math.max(1, options?.maxDistanceKm ?? 50);
+        const targetRideType = options?.rideType;
+        const defaultMaxKm = targetRideType === 'bicycle' ? MAX_BICYCLE_PICKUP_KM : MAX_NEAREST_COURIER_PICKUP_KM;
+        const maxDistanceKm = Math.max(1, options?.maxDistanceKm ?? defaultMaxKm);
+        const defaultRadii = targetRideType === 'bicycle' ? [2, 4, 7, 10] : [3, 7, 12, 22];
         const radii = (options?.progressiveRadiiKm && options.progressiveRadiiKm.length > 0
             ? options.progressiveRadiiKm
-            : [3, 7, 15, 30, 50]
+            : defaultRadii
         ).filter((r) => r <= maxDistanceKm);
         if (!radii.includes(maxDistanceKm)) radii.push(maxDistanceKm);
-        const targetRideType = options?.rideType;
         const staleMinutes = Math.max(1, options?.staleMinutes ?? 15);
         const limit = Math.max(1, options?.limit ?? 10);
 

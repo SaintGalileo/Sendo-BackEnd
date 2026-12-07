@@ -6,7 +6,13 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { MerchantEarningsService } from '../merchant/earnings.service';
 import { UtilityService } from '../utility/utility.service';
 import { EmailService } from '../notifications/email.service';
-import { locationService, LatLng, parseLatLng } from '../orders/location.service';
+import {
+    locationService,
+    LatLng,
+    MAX_BICYCLE_PICKUP_KM,
+    MAX_NEAREST_COURIER_PICKUP_KM,
+    parseLatLng,
+} from '../orders/location.service';
 import { orderSettlementService } from '../orders/settlement.service';
 import { haversineDistanceKm } from '../../common/utils/geo.util';
 
@@ -355,6 +361,8 @@ export class CourierService {
             .toLowerCase();
         const normalizedCourierRide =
             courierVehicle === 'bicycle' ? 'bicycle' : courierVehicle === 'bike' ? 'bike' : null;
+        const maxPickupKm =
+            normalizedCourierRide === 'bicycle' ? MAX_BICYCLE_PICKUP_KM : MAX_NEAREST_COURIER_PICKUP_KM;
 
         const visible = (data || []).filter((o: any) => {
             if (rejectedOrderIds.has(String(o.id))) return false;
@@ -368,6 +376,22 @@ export class CourierService {
             ) {
                 return false;
             }
+
+            // Hard intra-city distance guardrail (e.g. prevent Uyo riders seeing Calabar orders)
+            const merchantPoint = parseLatLng(o?.merchant?.latitude, o?.merchant?.longitude);
+            if (courierPoint && merchantPoint) {
+                const straightKm = haversineDistanceKm(courierPoint, merchantPoint);
+                if (straightKm > maxPickupKm) {
+                    return false;
+                }
+            } else if (profile?.city && o?.merchant?.city) {
+                const cCity = String(profile.city).trim().toLowerCase();
+                const mCity = String(o.merchant.city).trim().toLowerCase();
+                if (cCity && mCity && cCity !== mCity) {
+                    return false;
+                }
+            }
+
             return true;
         });
 
@@ -380,10 +404,12 @@ export class CourierService {
             }),
         );
 
-        return enriched.sort(
-            (a: any, b: any) =>
-                Number(a.pickup_distance_km ?? 9999) - Number(b.pickup_distance_km ?? 9999),
-        );
+        return enriched
+            .sort(
+                (a: any, b: any) =>
+                    Number(a.pickup_distance_km ?? 9999) - Number(b.pickup_distance_km ?? 9999),
+            )
+            .slice(0, 20);
     }
 
     async getOrderByIdForCourier(userId: string, orderId: string, coords?: { lat?: unknown; lng?: unknown }) {
@@ -451,7 +477,7 @@ export class CourierService {
         const { data: order, error: orderError } = await supabase
             .from('orders')
             .select(
-                'status, courier_id, driver_pickup_code, delivery_fee, delivery_lat, delivery_lng, merchant:merchants(latitude, longitude), address:addresses(latitude, longitude)',
+                'status, courier_id, ride_type, driver_pickup_code, delivery_fee, delivery_lat, delivery_lng, merchant:merchants(latitude, longitude, city), address:addresses(latitude, longitude)',
             )
             .eq('id', orderId)
             .single();
@@ -460,6 +486,22 @@ export class CourierService {
         if (order.courier_id) throw new Error('Order already assigned');
         if (order.status !== OrderStatus.READY_FOR_PICKUP) {
             throw new Error('Order is not ready for pickup yet');
+        }
+
+        const courierVehicle = String(profile.vehicle_type || '')
+            .trim()
+            .toLowerCase();
+        const normalizedCourierRide =
+            courierVehicle === 'bicycle' ? 'bicycle' : courierVehicle === 'bike' ? 'bike' : null;
+        const orderRide = String((order as any).ride_type || '')
+            .trim()
+            .toLowerCase();
+        if (
+            normalizedCourierRide &&
+            (orderRide === 'bike' || orderRide === 'bicycle') &&
+            orderRide !== normalizedCourierRide
+        ) {
+            throw new Error(`This order requires a ${orderRide} rider.`);
         }
 
         const overrideCoords = parseLatLng(coords?.lat, coords?.lng);
@@ -481,6 +523,20 @@ export class CourierService {
         }
 
         const courierPoint = overrideCoords ?? (await this.getCourierLocation(profile.id));
+        const merchantPoint = parseLatLng(
+            (order as any)?.merchant?.latitude,
+            (order as any)?.merchant?.longitude,
+        );
+        const maxPickupKm =
+            normalizedCourierRide === 'bicycle' ? MAX_BICYCLE_PICKUP_KM : MAX_NEAREST_COURIER_PICKUP_KM;
+        if (courierPoint && merchantPoint) {
+            const pickupKm = haversineDistanceKm(courierPoint, merchantPoint);
+            if (pickupKm > maxPickupKm) {
+                throw new Error(
+                    `This order is outside your pickup radius (${pickupKm.toFixed(1)} km away, max ${maxPickupKm} km).`,
+                );
+            }
+        }
         const pricing = await this.computeCourierPricingForOrder(courierPoint, order, { useCache: false });
         acceptedOrderPayoutCache.set(orderId, pricing);
 
