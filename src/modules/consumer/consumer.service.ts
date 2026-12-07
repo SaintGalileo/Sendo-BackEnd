@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { attachRealRatings } from '../stores/stores.service';
 
 export class ConsumerService {
     async getProfile(userId: string) {
@@ -102,13 +103,34 @@ export class ConsumerService {
         const { data, error } = await supabase
             .from('favorites')
             .select('*, store:merchants(*)')
-            .eq('user_id', userId);
+            .eq('user_id', userId)
+            .order('created_at', { ascending: false });
 
         if (error) throw new Error(error.message);
-        return data;
+        const rows = data || [];
+        const stores = rows.map((r: any) => r.store).filter(Boolean);
+        const enrichedStores = await attachRealRatings(stores);
+        const storeMap = new Map<string, any>(
+            enrichedStores.map((s: any) => [String(s.id), s])
+        );
+
+        return rows.map((row: any) => ({
+            ...row,
+            store: row.store ? (storeMap.get(String(row.store.id)) || row.store) : null,
+        }));
     }
 
     async addFavorite(userId: string, storeId: string) {
+        const { data: existing, error: checkError } = await supabase
+            .from('favorites')
+            .select('*')
+            .eq('user_id', userId)
+            .eq('store_id', storeId)
+            .maybeSingle();
+
+        if (checkError) throw new Error(checkError.message);
+        if (existing) return existing;
+
         const { data, error } = await supabase
             .from('favorites')
             .insert([{ user_id: userId, store_id: storeId }])

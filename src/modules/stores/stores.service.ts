@@ -174,7 +174,7 @@ function annotateAvailability(stores: any[]) {
     }));
 }
 
-async function attachRealRatings(stores: any[]): Promise<any[]> {
+export async function attachRealRatings(stores: any[]): Promise<any[]> {
     if (!stores || stores.length === 0) return [];
     const ids = stores.map((s) => s.id).filter(Boolean);
     if (ids.length === 0) return stores;
