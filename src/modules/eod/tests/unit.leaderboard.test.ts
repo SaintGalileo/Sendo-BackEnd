@@ -79,7 +79,7 @@ describe('leaderboard scores', () => {
     expect(ben.points[5].ordersBonus).toBe(7.5);
   });
 
-  it('scores a lone engineer against the diligent baseline, not against himself', () => {
+  it('scores a lone engineer against the diligent baseline, with extras as a features bonus', () => {
     const series = buildLeaderboard(
       facts({
         pulses: [{ userId: 'eng', date: '2026-12-12', late: false, merchantsSignedUp: 0, couriersRecruited: 0 }],
@@ -93,9 +93,11 @@ describe('leaderboard scores', () => {
     expect(baseline).toBeTruthy();
     expect(eng.points[0].score).toBe(0);
     expect(eng.points[5].tasksDone).toBe(2);
-    // Full day + on-time (35) + 2× the diligent task bar of 1 (130) = 165
-    expect(eng.points[5].score).toBe(165);
+    // Full day + on-time (35) + capped task bar (65) + features bonus for 1 extra past bar (15) = 115
+    expect(eng.points[5].featuresBonus).toBe(15);
+    expect(eng.points[5].score).toBe(115);
     expect(eng.points[5].score).toBeGreaterThan(baseline.points[5].score);
+    expect(baseline.points[5].featuresBonus).toBe(0);
     expect(eng.points[5].targetsBonus).toBe(0);
   });
 
@@ -111,6 +113,7 @@ describe('leaderboard scores', () => {
     const eng = series.find((s) => s.userId === 'eng')!;
     const baseline = series.find((s) => s.userId === DILIGENT_ENGINEER_ID)!;
     expect(eng.points[5].targetsBonus).toBe(10);
+    expect(eng.points[5].featuresBonus).toBe(0);
     expect(eng.points[5].score).toBe(baseline.points[5].score);
   });
 

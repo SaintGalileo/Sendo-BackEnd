@@ -1,9 +1,9 @@
 /**
  * Leaderboard scores. Pure: the route loads facts, this file turns them into chart points.
  *
- * Each point is that bucket scored against the best person in the same role for that same bucket.
- * Days reported and on-time use the same weights for both roles. Output weights differ.
- * Orders and "every assigned target done" sit on top of 100.
+ * City Admins: peer-relative within the bucket. Orders and all-targets-done sit on top of 100.
+ * Engineers: scored against a diligent baseline (full attendance + assigned targets cleared).
+ * Extra features shipped (tasks past that bar) sit on top of 100, same idea as admin orders.
  */
 import { EARLIEST_REPORT_DATE } from './eod.constants';
 import {
@@ -56,6 +56,8 @@ export interface LeaderboardPoint {
   tasksDone: number;
   targetsBonus: number;
   ordersBonus: number;
+  /** Engineer-only: weight for tasks shipped past the diligent assigned-target bar. */
+  featuresBonus: number;
 }
 
 export interface LeaderboardSeries {
@@ -235,17 +237,27 @@ function scoreCity(row: Raw, rows: Raw[]): { score: number; ordersBonus: number 
 
 type RawWithTargets = Raw & { targetsTotal: number };
 
+function featuresShipped(row: Raw, diligent: Raw): number {
+  return Math.max(0, row.tasksDone - diligent.tasksDone);
+}
+
 /**
  * Engineers are scored against a diligent baseline, not against an empty peer set.
- * Baseline = full attendance + on-time + every assigned weekly target cleared.
- * Extra shipped tasks push the score above that bar.
+ * Base 100 = full attendance + on-time + clearing the assigned target load (capped).
+ * featuresBonus (up to 15) mirrors city-admin ordersBonus for work shipped past that bar.
  */
-function scoreEngineer(row: Raw, diligent: Raw): { score: number; ordersBonus: number } {
+function scoreEngineer(
+  row: Raw,
+  diligent: Raw,
+  peerFeatureExtras: number[],
+): { score: number; featuresBonus: number } {
   const includeTasks = diligent.tasksDone > 0 || row.tasksDone > 0;
   const taskBar = Math.max(diligent.tasksDone, 1);
-  const taskScore = includeTasks ? 65 * (row.tasksDone / taskBar) : 0;
-  const score = 20 * daysRatio(row) + 15 * onTimeRatio(row) + taskScore + row.targetsBonus;
-  return { score, ordersBonus: 0 };
+  const taskScore = includeTasks ? 65 * Math.min(1, row.tasksDone / taskBar) : 0;
+  const extra = featuresShipped(row, diligent);
+  const featuresBonus = 15 * share(extra, Math.max(0, ...peerFeatureExtras, extra));
+  const score = 20 * daysRatio(row) + 15 * onTimeRatio(row) + taskScore + featuresBonus + row.targetsBonus;
+  return { score, featuresBonus };
 }
 
 function assignedTargets(rows: RawWithTargets[]): number {
@@ -289,7 +301,12 @@ function rawWithTargets(
   return { ...base, targetsTotal };
 }
 
-function pointFrom(bucket: Bucket, mine: Raw, score: number, ordersBonus: number): LeaderboardPoint {
+function pointFrom(
+  bucket: Bucket,
+  mine: Raw,
+  score: number,
+  bonuses: { ordersBonus?: number; featuresBonus?: number },
+): LeaderboardPoint {
   return {
     bucket: bucket.from,
     label: bucket.label,
@@ -303,7 +320,8 @@ function pointFrom(bucket: Bucket, mine: Raw, score: number, ordersBonus: number
     ordersCompleted: mine.ordersCompleted,
     tasksDone: mine.tasksDone,
     targetsBonus: mine.targetsBonus,
-    ordersBonus: roundScore(ordersBonus),
+    ordersBonus: roundScore(bonuses.ordersBonus ?? 0),
+    featuresBonus: roundScore(bonuses.featuresBonus ?? 0),
   };
 }
 
@@ -319,14 +337,15 @@ export function buildLeaderboard(facts: LeaderboardFacts, period: LeaderboardPer
         const rows = peers.map((peer) => rawFor(peer, bucket, facts, today));
         const mine = rows.find((r) => r.userId === person.userId)!;
         const scored = scoreCity(mine, rows);
-        return pointFrom(bucket, mine, scored.score, scored.ordersBonus);
+        return pointFrom(bucket, mine, scored.score, { ordersBonus: scored.ordersBonus });
       }
 
       const rows = peers.map((peer) => rawWithTargets(peer, bucket, facts, today));
       const mine = rows.find((r) => r.userId === person.userId)!;
       const diligent = diligentEngineerRaw(bucket, rows, today);
-      const scored = scoreEngineer(mine, diligent);
-      return pointFrom(bucket, mine, scored.score, 0);
+      const peerExtras = rows.map((r) => featuresShipped(r, diligent));
+      const scored = scoreEngineer(mine, diligent, peerExtras);
+      return pointFrom(bucket, mine, scored.score, { featuresBonus: scored.featuresBonus });
     });
     return {
       userId: person.userId,
@@ -346,8 +365,9 @@ export function buildLeaderboard(facts: LeaderboardFacts, period: LeaderboardPer
       points: buckets.map((bucket) => {
         const rows = engineers.map((peer) => rawWithTargets(peer, bucket, facts, today));
         const diligent = diligentEngineerRaw(bucket, rows, today);
-        const scored = scoreEngineer(diligent, diligent);
-        return pointFrom(bucket, diligent, scored.score, 0);
+        const peerExtras = rows.map((r) => featuresShipped(r, diligent));
+        const scored = scoreEngineer(diligent, diligent, peerExtras);
+        return pointFrom(bucket, diligent, scored.score, { featuresBonus: scored.featuresBonus });
       }),
     });
   }
