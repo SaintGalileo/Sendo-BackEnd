@@ -712,9 +712,13 @@ export class OrdersService {
                             (fullOrder as any)?.merchant?.longitude,
                         );
                         if (mPoint) {
+                            const orderRideType = normalizeRideType(
+                                (fullOrder as any)?.ride_type || (fullOrder as any)?.rideType,
+                            );
                             locationService
                                 .rankEligibleCouriersForMerchant(mPoint, {
                                     excludeOrderId: orderId,
+                                    rideType: orderRideType,
                                     limit: 5,
                                 })
                                 .then((candidates) =>
@@ -1251,7 +1255,9 @@ export class OrdersService {
             };
         }
 
-        const nearestCourier = await locationService.findNearestOnlineCourierLocation(merchantPoint);
+        const nearestCourier = await locationService.findNearestOnlineCourierLocation(merchantPoint, {
+            rideType,
+        });
         const trip = await locationService.calculateTwoLegTrip(
             nearestCourier?.location ?? null,
             merchantPoint,

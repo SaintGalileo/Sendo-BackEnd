@@ -234,13 +234,21 @@ export class LocationService {
         options?: {
             excludeOrderId?: string;
             maxDistanceKm?: number;
+            progressiveRadiiKm?: number[];
+            rideType?: DeliveryRideType;
             staleMinutes?: number;
             limit?: number;
         },
     ): Promise<RankedCourierCandidate[]> {
-        const maxDistanceKm = options?.maxDistanceKm ?? MAX_NEAREST_COURIER_PICKUP_KM;
-        const staleMinutes = options?.staleMinutes ?? 15;
-        const limit = options?.limit ?? 10;
+        const maxDistanceKm = Math.max(1, options?.maxDistanceKm ?? 50);
+        const radii = (options?.progressiveRadiiKm && options.progressiveRadiiKm.length > 0
+            ? options.progressiveRadiiKm
+            : [3, 7, 15, 30, 50]
+        ).filter((r) => r <= maxDistanceKm);
+        if (!radii.includes(maxDistanceKm)) radii.push(maxDistanceKm);
+        const targetRideType = options?.rideType;
+        const staleMinutes = Math.max(1, options?.staleMinutes ?? 15);
+        const limit = Math.max(1, options?.limit ?? 10);
 
         const latDelta = maxDistanceKm / 111.32;
         const cosLat = Math.max(0.2, Math.cos((merchantPoint.lat * Math.PI) / 180));
@@ -333,7 +341,7 @@ export class LocationService {
         );
 
         const now = Date.now();
-        const ranked: RankedCourierCandidate[] = [];
+        const allEligible: RankedCourierCandidate[] = [];
 
         for (const courier of couriersRes.data as any[]) {
             const cid = String(courier.id);
@@ -341,6 +349,12 @@ export class LocationService {
 
             const activeCount = activeCountMap.get(cid) || 0;
             if (activeCount >= MAX_ACTIVE_ORDERS_FOR_RANKING) continue;
+
+            const courierRideType: DeliveryRideType =
+                String(courier.vehicle_type || 'bike').trim().toLowerCase() === 'bicycle'
+                    ? 'bicycle'
+                    : 'bike';
+            if (targetRideType && courierRideType !== targetRideType) continue;
 
             const locEntry = locByCourierId.get(cid);
             if (!locEntry) continue;
@@ -351,18 +365,19 @@ export class LocationService {
             const ageMinutes = Math.max(0, (now - locEntry.updatedAt) / 60000);
             const rating = Number(courier.rating) > 0 ? Number(courier.rating) : 4.5;
 
-            // Composite score (lower is better): distance + load penalty + staleness penalty - rating bonus
+            // Uber-like composite score (lower is better):
+            // proximity + active load penalty + GPS staleness penalty - rating bonus
             const score =
                 straightLineKm +
-                activeCount * 1.5 +
-                Math.min(ageMinutes, 30) * 0.1 -
-                Math.max(0, rating - 4.0) * 0.5;
+                activeCount * 2.0 +
+                Math.min(ageMinutes, 30) * 0.15 -
+                Math.max(0, rating - 4.0) * 0.6;
 
-            ranked.push({
+            allEligible.push({
                 courierId: cid,
                 userId: courier.user_id ? String(courier.user_id) : null,
                 name: courier.name || null,
-                vehicleType: courier.vehicle_type || null,
+                vehicleType: courier.vehicle_type || courierRideType,
                 location: locEntry.location,
                 straightLineKm: round2(straightLineKm),
                 activeCount,
@@ -372,8 +387,18 @@ export class LocationService {
             });
         }
 
-        ranked.sort((a, b) => a.score - b.score);
-        return ranked.slice(0, limit);
+        // Progressive expanding ring selection (3km -> 7km -> 15km -> 30km -> 50km)
+        // Picks nearby riders first, and expands automatically if fewer than `limit` are close.
+        for (const ringKm of radii) {
+            const ringCandidates = allEligible.filter((c) => c.straightLineKm <= ringKm);
+            if (ringCandidates.length >= limit || ringKm === radii[radii.length - 1]) {
+                ringCandidates.sort((a, b) => a.score - b.score);
+                return ringCandidates.slice(0, limit);
+            }
+        }
+
+        allEligible.sort((a, b) => a.score - b.score);
+        return allEligible.slice(0, limit);
     }
 
     /**
@@ -381,8 +406,12 @@ export class LocationService {
      */
     async findNearestOnlineCourierLocation(
         merchantPoint: LatLng,
+        options?: { rideType?: DeliveryRideType },
     ): Promise<{ courierId: string; location: LatLng; straightLineKm: number } | null> {
-        const ranked = await this.rankEligibleCouriersForMerchant(merchantPoint, { limit: 1 });
+        const ranked = await this.rankEligibleCouriersForMerchant(merchantPoint, {
+            rideType: options?.rideType,
+            limit: 1,
+        });
         if (ranked.length === 0) return null;
         return {
             courierId: ranked[0].courierId,

@@ -350,15 +350,39 @@ export class CourierService {
 
         if (error) throw new Error(error.message);
 
-        const visible = (data || []).filter((o: any) => !rejectedOrderIds.has(String(o.id)));
+        const courierVehicle = String(profile.vehicle_type || '')
+            .trim()
+            .toLowerCase();
+        const normalizedCourierRide =
+            courierVehicle === 'bicycle' ? 'bicycle' : courierVehicle === 'bike' ? 'bike' : null;
 
-        return Promise.all(
+        const visible = (data || []).filter((o: any) => {
+            if (rejectedOrderIds.has(String(o.id))) return false;
+            const orderRide = String(o.ride_type || '')
+                .trim()
+                .toLowerCase();
+            if (
+                normalizedCourierRide &&
+                (orderRide === 'bike' || orderRide === 'bicycle') &&
+                orderRide !== normalizedCourierRide
+            ) {
+                return false;
+            }
+            return true;
+        });
+
+        const enriched = await Promise.all(
             visible.map(async (order: any) => {
                 const pricing = await this.computeCourierPricingForOrder(courierPoint, order, {
                     useCache: true,
                 });
                 return this.attachPricingFields(order, pricing);
             }),
+        );
+
+        return enriched.sort(
+            (a: any, b: any) =>
+                Number(a.pickup_distance_km ?? 9999) - Number(b.pickup_distance_km ?? 9999),
         );
     }
 
