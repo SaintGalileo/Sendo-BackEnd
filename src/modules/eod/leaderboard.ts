@@ -114,13 +114,27 @@ function monthLabel(monthFirst: string): string {
   return d.toLocaleDateString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' });
 }
 
+function dayBuckets(from: string, to: string, today: string, labelWithDate: boolean): Bucket[] {
+  return expectedReportingDaysBetween(from, to)
+    .filter((date) => date <= today)
+    .map((date) => ({
+      from: date,
+      to: date,
+      label: labelWithDate ? `${dayLabel(date)} ${Number(date.slice(8))}` : dayLabel(date),
+      day: true,
+    }));
+}
+
 export function bucketsFor(period: LeaderboardPeriod, today: string): Bucket[] {
   const bounds = periodBounds(period, today);
   if (period === 'week') {
-    const days = expectedReportingDaysBetween(mondayOf(today), saturdayOf(mondayOf(today))).filter((d) => d <= today);
-    return days.map((date) => ({ from: date, to: date, label: dayLabel(date), day: true }));
+    return dayBuckets(mondayOf(today), saturdayOf(mondayOf(today)), today, false);
   }
-  if (period === 'month' || period === 'quarter') {
+  // Month stays daily so a single active week does not flatten into a straight line.
+  if (period === 'month') {
+    return dayBuckets(bounds.from, bounds.to, today, true);
+  }
+  if (period === 'quarter') {
     return expectedWeekStartsBetween(bounds.from, bounds.to)
       .filter((weekStart) => weekStart <= today)
       .map((weekStart) => {
@@ -139,6 +153,10 @@ export function bucketsFor(period: LeaderboardPeriod, today: string): Bucket[] {
   }
   return months;
 }
+
+/** Synthetic peer: finishes every reporting day on time and clears every assigned weekly target. */
+export const DILIGENT_ENGINEER_ID = '__diligent_engineer__';
+export const DILIGENT_ENGINEER_NAME = 'Diligent baseline';
 
 function share(value: number, best: number): number {
   if (best <= 0) return 0;
@@ -215,45 +233,100 @@ function scoreCity(row: Raw, rows: Raw[]): { score: number; ordersBonus: number 
   return { score, ordersBonus };
 }
 
-function scoreEngineer(row: Raw, rows: Raw[]): { score: number; ordersBonus: number } {
-  const score =
-    20 * share(daysRatio(row), Math.max(...rows.map(daysRatio))) +
-    15 * share(onTimeRatio(row), Math.max(...rows.map(onTimeRatio))) +
-    65 * share(row.tasksDone, Math.max(...rows.map((r) => r.tasksDone))) +
-    row.targetsBonus;
+type RawWithTargets = Raw & { targetsTotal: number };
+
+/**
+ * Engineers are scored against a diligent baseline, not against an empty peer set.
+ * Baseline = full attendance + on-time + every assigned weekly target cleared.
+ * Extra shipped tasks push the score above that bar.
+ */
+function scoreEngineer(row: Raw, diligent: Raw): { score: number; ordersBonus: number } {
+  const includeTasks = diligent.tasksDone > 0 || row.tasksDone > 0;
+  const taskBar = Math.max(diligent.tasksDone, 1);
+  const taskScore = includeTasks ? 65 * (row.tasksDone / taskBar) : 0;
+  const score = 20 * daysRatio(row) + 15 * onTimeRatio(row) + taskScore + row.targetsBonus;
   return { score, ordersBonus: 0 };
+}
+
+function assignedTargets(rows: RawWithTargets[]): number {
+  return Math.max(0, ...rows.map((r) => r.targetsTotal));
+}
+
+function diligentEngineerRaw(bucket: Bucket, engineerRows: RawWithTargets[], today: string): Raw {
+  const to = bucket.to > today ? today : bucket.to;
+  const expected = expectedReportingDaysBetween(bucket.from, to).length;
+  const includeWeekly = !bucket.day || bucket.from === saturdayOf(mondayOf(bucket.from));
+  const assigned = assignedTargets(engineerRows);
+  // On Saturdays / week buckets, diligent clears the assigned target load (at least 1 unit of shipped work).
+  const taskLoad = includeWeekly ? Math.max(assigned, 1) : 0;
+  return {
+    userId: DILIGENT_ENGINEER_ID,
+    daysSubmitted: expected,
+    daysExpected: expected,
+    onTime: expected,
+    merchantsSignedUp: 0,
+    couriersRecruited: 0,
+    socialPosts: 0,
+    ordersCompleted: 0,
+    tasksDone: taskLoad,
+    targetsBonus: includeWeekly && assigned > 0 ? 10 : 0,
+  };
 }
 
 function roundScore(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+function rawWithTargets(
+  person: LeaderboardFacts['people'][number],
+  bucket: Bucket,
+  facts: LeaderboardFacts,
+  today: string,
+): RawWithTargets {
+  const base = rawFor(person, bucket, facts, today);
+  const weeks = facts.weeks.filter((w) => w.userId === person.userId && weekInBucket(w.weekStart, bucket));
+  const targetsTotal = weeks.reduce((sum, w) => sum + w.targetsTotal, 0);
+  return { ...base, targetsTotal };
+}
+
+function pointFrom(bucket: Bucket, mine: Raw, score: number, ordersBonus: number): LeaderboardPoint {
+  return {
+    bucket: bucket.from,
+    label: bucket.label,
+    score: roundScore(score),
+    daysSubmitted: mine.daysSubmitted,
+    daysExpected: mine.daysExpected,
+    onTime: mine.onTime,
+    merchantsSignedUp: mine.merchantsSignedUp,
+    couriersRecruited: mine.couriersRecruited,
+    socialPosts: mine.socialPosts,
+    ordersCompleted: mine.ordersCompleted,
+    tasksDone: mine.tasksDone,
+    targetsBonus: mine.targetsBonus,
+    ordersBonus: roundScore(ordersBonus),
+  };
+}
+
 export function buildLeaderboard(facts: LeaderboardFacts, period: LeaderboardPeriod, today: string): LeaderboardSeries[] {
   const buckets = bucketsFor(period, today);
   const active = facts.people.filter((p) => p.pulseRole === 'city_admin' || p.pulseRole === 'engineer');
-  return active.map((person) => {
+  const engineers = active.filter((p) => p.pulseRole === 'engineer');
+
+  const series = active.map((person) => {
     const peers = active.filter((p) => p.pulseRole === person.pulseRole);
     const points = buckets.map((bucket) => {
-      const rows = peers.map((peer) => rawFor(peer, bucket, facts, today));
+      if (person.pulseRole === 'city_admin') {
+        const rows = peers.map((peer) => rawFor(peer, bucket, facts, today));
+        const mine = rows.find((r) => r.userId === person.userId)!;
+        const scored = scoreCity(mine, rows);
+        return pointFrom(bucket, mine, scored.score, scored.ordersBonus);
+      }
+
+      const rows = peers.map((peer) => rawWithTargets(peer, bucket, facts, today));
       const mine = rows.find((r) => r.userId === person.userId)!;
-      const scored = person.pulseRole === 'city_admin' ? scoreCity(mine, rows) : scoreEngineer(mine, rows);
-      const ordersBonus = roundScore(scored.ordersBonus);
-      const score = scored.score;
-      return {
-        bucket: bucket.from,
-        label: bucket.label,
-        score: roundScore(score),
-        daysSubmitted: mine.daysSubmitted,
-        daysExpected: mine.daysExpected,
-        onTime: mine.onTime,
-        merchantsSignedUp: mine.merchantsSignedUp,
-        couriersRecruited: mine.couriersRecruited,
-        socialPosts: mine.socialPosts,
-        ordersCompleted: mine.ordersCompleted,
-        tasksDone: mine.tasksDone,
-        targetsBonus: mine.targetsBonus,
-        ordersBonus,
-      };
+      const diligent = diligentEngineerRaw(bucket, rows, today);
+      const scored = scoreEngineer(mine, diligent);
+      return pointFrom(bucket, mine, scored.score, 0);
     });
     return {
       userId: person.userId,
@@ -263,4 +336,21 @@ export function buildLeaderboard(facts: LeaderboardFacts, period: LeaderboardPer
       points,
     };
   });
+
+  if (engineers.length > 0) {
+    series.push({
+      userId: DILIGENT_ENGINEER_ID,
+      displayName: DILIGENT_ENGINEER_NAME,
+      pulseRole: 'engineer',
+      city: null,
+      points: buckets.map((bucket) => {
+        const rows = engineers.map((peer) => rawWithTargets(peer, bucket, facts, today));
+        const diligent = diligentEngineerRaw(bucket, rows, today);
+        const scored = scoreEngineer(diligent, diligent);
+        return pointFrom(bucket, diligent, scored.score, 0);
+      }),
+    });
+  }
+
+  return series;
 }
