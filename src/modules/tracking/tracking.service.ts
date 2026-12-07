@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { SocketService } from '../notifications/socket.service';
 
 // Real-time tracking integrates heavily with WebSockets/Socket.io usually,
 // For REST we just update a location table which can be polled.
@@ -19,31 +20,62 @@ export class TrackingService {
 
         if (pError || !profile) throw new Error('Courier profile not found');
 
+        const updatedAt = new Date().toISOString();
+
         const { data, error } = await supabase
             .from('courier_locations')
             .upsert({
                 courier_id: profile.id,
                 lat,
                 lng,
-                updated_at: new Date().toISOString()
+                updated_at: updatedAt
             }, { onConflict: 'courier_id' })
             .select()
             .single();
 
+        let resultPayload: any = data;
+
         if (error) {
             if (this.isCourierLocationsTableMissing(error)) {
                 console.warn('[TrackingService] courier_locations table missing; returning synthetic location response.');
-                return {
+                resultPayload = {
                     courier_id: profile.id,
                     lat,
                     lng,
-                    updated_at: new Date().toISOString(),
+                    updated_at: updatedAt,
                     fallback: true
                 };
+            } else {
+                throw new Error(error.message);
             }
-
-            throw new Error(error.message);
         }
-        return data;
+
+        // Broadcast real-time courier coordinates to any consumer with an active order
+        try {
+            const { data: activeOrders } = await supabase
+                .from('orders')
+                .select('id, consumer_id')
+                .eq('courier_id', profile.id)
+                .in('status', ['accepted', 'preparing', 'ready_for_pickup', 'picked_up', 'on_the_way', 'on-the-way']);
+
+            if (Array.isArray(activeOrders) && activeOrders.length > 0) {
+                const socketService = SocketService.getInstance();
+                for (const ord of activeOrders) {
+                    if (ord?.consumer_id) {
+                        socketService.emitToUser(ord.consumer_id, 'courier_location_updated', {
+                            orderId: ord.id,
+                            courierId: profile.id,
+                            lat,
+                            lng,
+                            updated_at: updatedAt,
+                        });
+                    }
+                }
+            }
+        } catch (socketErr: any) {
+            console.warn('[TrackingService] Failed to emit realtime courier location:', socketErr?.message);
+        }
+
+        return resultPayload;
     }
 }

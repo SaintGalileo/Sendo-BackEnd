@@ -298,6 +298,8 @@ export class CourierService {
 
         return {
             ...data,
+            isOnline: Boolean(data?.is_online),
+            is_online: Boolean(data?.is_online),
             liveContext: options
                 ? {
                     lat: options.lat,
