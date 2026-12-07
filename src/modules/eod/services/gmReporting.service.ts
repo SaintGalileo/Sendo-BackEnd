@@ -65,7 +65,7 @@ export interface TrendPoint {
 }
 
 export interface Flag {
-  kind: 'slowed' | 'issue' | 'challenge' | 'blocker' | 'gm_note';
+  kind: 'slowed' | 'issue' | 'challenge' | 'blocker' | 'gm_note' | 'duplicate_claim';
   userId: string;
   displayName: string;
   date: string;
@@ -342,6 +342,61 @@ function flagsFor(member: RosterMember, pulses: DailyPulse[], weeklies: WeeklyRe
   return flags;
 }
 
+/**
+ * Same merchant/courier claimed by two or more City Admins on the same reporting day.
+ * Both claims stay on the pulses; this only flags the overlap for the GM.
+ */
+function duplicateClaimFlags(
+  pulses: DailyPulse[],
+  nameByUser: Map<string, string>,
+): Flag[] {
+  type Claim = { userId: string; entityName: string };
+  const byKey = new Map<string, Claim[]>();
+
+  for (const pulse of pulses) {
+    if (pulse.pulse_role !== 'city_admin') continue;
+    const merchantNames = new Map(
+      (pulse.merchant_signed_up_entities ?? []).map((e) => [e.id, e.name]),
+    );
+    for (const id of pulse.merchant_signed_up_ids ?? []) {
+      const key = `merchant|${pulse.report_date}|${id}`;
+      const list = byKey.get(key) ?? [];
+      if (!list.some((c) => c.userId === pulse.user_id)) {
+        list.push({ userId: pulse.user_id, entityName: merchantNames.get(id) ?? 'Unknown store' });
+        byKey.set(key, list);
+      }
+    }
+    const courierNames = new Map(
+      (pulse.courier_recruited_entities ?? []).map((e) => [e.id, e.name]),
+    );
+    for (const id of pulse.courier_recruited_ids ?? []) {
+      const key = `courier|${pulse.report_date}|${id}`;
+      const list = byKey.get(key) ?? [];
+      if (!list.some((c) => c.userId === pulse.user_id)) {
+        list.push({ userId: pulse.user_id, entityName: courierNames.get(id) ?? 'Unknown courier' });
+        byKey.set(key, list);
+      }
+    }
+  }
+
+  const flags: Flag[] = [];
+  for (const [key, claimants] of byKey) {
+    if (claimants.length < 2) continue;
+    const [kind, date] = key.split('|');
+    const entityLabel = kind === 'merchant' ? 'Store' : 'Courier';
+    const entityName = claimants[0]?.entityName ?? 'Unknown';
+    const names = claimants.map((c) => nameByUser.get(c.userId) ?? 'Unknown').join(', ');
+    flags.push({
+      kind: 'duplicate_claim',
+      userId: claimants[0].userId,
+      displayName: entityName,
+      date,
+      text: `${entityLabel} claimed by ${names}`,
+    });
+  }
+  return flags;
+}
+
 export async function buildGmOverview(
   client: SupabaseClient,
   filters: ReportFilters,
@@ -489,8 +544,10 @@ export async function buildGmOverview(
     )
     .sort((a, b) => (a.weekStart < b.weekStart ? 1 : -1));
 
-  const flags = roster
-    .flatMap((m) => flagsFor(m, pulsesByUser.get(m.user_id) ?? [], weekliesByUser.get(m.user_id) ?? []))
+  const flags = [
+    ...roster.flatMap((m) => flagsFor(m, pulsesByUser.get(m.user_id) ?? [], weekliesByUser.get(m.user_id) ?? [])),
+    ...duplicateClaimFlags(pulses, nameByUser),
+  ]
     .sort((a, b) => (a.date < b.date ? 1 : -1))
     .slice(0, 200);
 

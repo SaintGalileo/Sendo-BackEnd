@@ -182,12 +182,18 @@ eodRouter.get(
       const rows = await resolveMerchantsByIds(ctx.client, ids);
       return res.json({ success: true, data: rows });
     }
+    const createdOn = validateWith<string>(reportingDateParam, String(req.query.date ?? ''));
+    if (!createdOn.ok) return invalid(res, createdOn.errors);
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
     const city =
       typeof req.query.city === 'string' && req.query.city.trim()
         ? req.query.city.trim()
         : team.city;
-    const rows = await listVerifiedMerchantsForPicker(ctx.client, { city, search });
+    const rows = await listVerifiedMerchantsForPicker(ctx.client, {
+      createdOn: createdOn.value,
+      city,
+      search,
+    });
     res.json({ success: true, data: rows });
   }),
 );
@@ -202,8 +208,13 @@ eodRouter.get(
       const rows = await resolveCouriersByIds(ctx.client, ids);
       return res.json({ success: true, data: rows });
     }
+    const createdOn = validateWith<string>(reportingDateParam, String(req.query.date ?? ''));
+    if (!createdOn.ok) return invalid(res, createdOn.errors);
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const rows = await listVerifiedCouriersForPicker(ctx.client, { search });
+    const rows = await listVerifiedCouriersForPicker(ctx.client, {
+      createdOn: createdOn.value,
+      search,
+    });
     res.json({ success: true, data: rows });
   }),
 );
@@ -218,9 +229,15 @@ eodRouter.get(
       const rows = await resolveMerchantsByIds(ctx.client, ids);
       return res.json({ success: true, data: rows });
     }
+    const createdOn = validateWith<string>(reportingDateParam, String(req.query.date ?? ''));
+    if (!createdOn.ok) return invalid(res, createdOn.errors);
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
     const city = typeof req.query.city === 'string' ? req.query.city : undefined;
-    const rows = await listVerifiedMerchantsForPicker(ctx.client, { city, search });
+    const rows = await listVerifiedMerchantsForPicker(ctx.client, {
+      createdOn: createdOn.value,
+      city,
+      search,
+    });
     res.json({ success: true, data: rows });
   }),
 );
@@ -234,8 +251,13 @@ eodRouter.get(
       const rows = await resolveCouriersByIds(ctx.client, ids);
       return res.json({ success: true, data: rows });
     }
+    const createdOn = validateWith<string>(reportingDateParam, String(req.query.date ?? ''));
+    if (!createdOn.ok) return invalid(res, createdOn.errors);
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const rows = await listVerifiedCouriersForPicker(ctx.client, { search });
+    const rows = await listVerifiedCouriersForPicker(ctx.client, {
+      createdOn: createdOn.value,
+      search,
+    });
     res.json({ success: true, data: rows });
   }),
 );
@@ -319,6 +341,7 @@ eodRouter.put(
       await assertVerifiedSignupIds(ctx.client, {
         merchantIds: cityValues.merchant_signed_up_ids,
         courierIds: cityValues.courier_recruited_ids,
+        createdOn: date.value,
         city: team.city,
       });
     }
@@ -680,6 +703,7 @@ eodRouter.put(
       await assertVerifiedSignupIds(ctx.client, {
         merchantIds: cityValues.merchant_signed_up_ids,
         courierIds: cityValues.courier_recruited_ids,
+        createdOn: date.value,
         city: member.city,
       });
     }
