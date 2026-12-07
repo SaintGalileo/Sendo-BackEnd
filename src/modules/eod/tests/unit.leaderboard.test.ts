@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildLeaderboard, bucketsFor, type LeaderboardFacts } from '../leaderboard';
+import {
+  buildLeaderboard,
+  bucketsFor,
+  DILIGENT_ENGINEER_ID,
+  type LeaderboardFacts,
+} from '../leaderboard';
 
 const TODAY = '2026-12-12';
 
@@ -24,11 +29,11 @@ describe('leaderboard buckets', () => {
     expect(buckets.map((b) => b.label)).toEqual(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
   });
 
-  it('uses one point per week for this month, not one per day', () => {
+  it('uses one point per reporting day for this month so the line can stay wavy', () => {
     const buckets = bucketsFor('month', TODAY);
-    expect(buckets.length).toBeGreaterThan(0);
-    expect(buckets.every((b) => b.day === false)).toBe(true);
-    expect(buckets.length).toBeLessThan(bucketsFor('week', TODAY).length + 10);
+    expect(buckets.length).toBeGreaterThan(6);
+    expect(buckets.every((b) => b.day === true)).toBe(true);
+    expect(buckets.some((b) => /\d/.test(b.label))).toBe(true);
   });
 });
 
@@ -74,7 +79,7 @@ describe('leaderboard scores', () => {
     expect(ben.points[5].ordersBonus).toBe(7.5);
   });
 
-  it('gives a lone engineer their own bucket score, and zero when nothing was reported', () => {
+  it('scores a lone engineer against the diligent baseline, not against himself', () => {
     const series = buildLeaderboard(
       facts({
         pulses: [{ userId: 'eng', date: '2026-12-12', late: false, merchantsSignedUp: 0, couriersRecruited: 0 }],
@@ -84,10 +89,29 @@ describe('leaderboard scores', () => {
       TODAY,
     );
     const eng = series.find((s) => s.userId === 'eng')!;
+    const baseline = series.find((s) => s.userId === DILIGENT_ENGINEER_ID)!;
+    expect(baseline).toBeTruthy();
     expect(eng.points[0].score).toBe(0);
     expect(eng.points[5].tasksDone).toBe(2);
-    expect(eng.points[5].score).toBe(100);
+    // Full day + on-time (35) + 2× the diligent task bar of 1 (130) = 165
+    expect(eng.points[5].score).toBe(165);
+    expect(eng.points[5].score).toBeGreaterThan(baseline.points[5].score);
     expect(eng.points[5].targetsBonus).toBe(0);
+  });
+
+  it('treats matching the diligent bar as the expected line, not a win', () => {
+    const series = buildLeaderboard(
+      facts({
+        pulses: [{ userId: 'eng', date: '2026-12-12', late: false, merchantsSignedUp: 0, couriersRecruited: 0 }],
+        weeks: [{ userId: 'eng', weekStart: '2026-12-07', socialPosts: 0, tasksDone: 2, targetsTotal: 2, targetsDone: 2 }],
+      }),
+      'week',
+      TODAY,
+    );
+    const eng = series.find((s) => s.userId === 'eng')!;
+    const baseline = series.find((s) => s.userId === DILIGENT_ENGINEER_ID)!;
+    expect(eng.points[5].targetsBonus).toBe(10);
+    expect(eng.points[5].score).toBe(baseline.points[5].score);
   });
 
   it('does not award the targets bonus when nothing was assigned', () => {
