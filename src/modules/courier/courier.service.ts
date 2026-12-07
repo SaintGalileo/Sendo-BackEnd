@@ -199,10 +199,31 @@ export class CourierService {
                 .single();
 
             if (createError) throw new Error(createError.message);
-            return newData;
+            return { ...newData, rating: 0, review_count: 0 };
         }
 
-        return data;
+        const { data: reviewRows, error: reviewErr } = await supabase
+            .from('reviews')
+            .select('rating')
+            .eq('courier_id', data.id);
+
+        if (reviewErr || !Array.isArray(reviewRows) || reviewRows.length === 0) {
+            return { ...data, rating: Number(data.rating || 0), review_count: 0 };
+        }
+
+        const validRatings = reviewRows
+            .map((r: any) => Number(r.rating))
+            .filter((n: number) => Number.isFinite(n) && n > 0);
+        const avg =
+            validRatings.length > 0
+                ? Number((validRatings.reduce((a: number, b: number) => a + b, 0) / validRatings.length).toFixed(1))
+                : 0;
+
+        return {
+            ...data,
+            rating: avg,
+            review_count: validRatings.length,
+        };
     }
 
     async updateProfile(userId: string, updateData: any) {
