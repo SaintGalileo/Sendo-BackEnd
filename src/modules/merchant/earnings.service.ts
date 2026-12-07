@@ -68,10 +68,132 @@ export class MerchantEarningsService {
         return data;
     }
 
-    async getHistory(merchantId: string) {
-        // We could also have a 'merchant_transactions' table for more detail
-        // For now, return the current state
-        return this.getOrCreateEarnings(merchantId);
+    private getWatBoundaries() {
+        // Africa/Lagos is UTC+1 year-round
+        const WAT_OFFSET_MS = 60 * 60 * 1000;
+        const nowWat = new Date(Date.now() + WAT_OFFSET_MS);
+
+        const y = nowWat.getUTCFullYear();
+        const m = nowWat.getUTCMonth();
+        const d = nowWat.getUTCDate();
+        const dayOfWeek = nowWat.getUTCDay(); // 0=Sun..6=Sat
+        const diffToMonday = (dayOfWeek + 6) % 7;
+
+        const todayStartMs = Date.UTC(y, m, d, 0, 0, 0, 0) - WAT_OFFSET_MS;
+        const weekStartMs = Date.UTC(y, m, d - diffToMonday, 0, 0, 0, 0) - WAT_OFFSET_MS;
+        const monthStartMs = Date.UTC(y, m, 1, 0, 0, 0, 0) - WAT_OFFSET_MS;
+
+        return { todayStartMs, weekStartMs, monthStartMs };
+    }
+
+    async getHistory(merchantId: string, period?: string) {
+        const earnings = await this.getEarnings(merchantId);
+        const { todayStartMs, weekStartMs, monthStartMs } = this.getWatBoundaries();
+
+        let entries: Array<{ amount: number; createdAtMs: number }> = [];
+
+        const { data: ledgerRows, error: ledgerErr } = await supabase
+            .from('merchant_earning_entries')
+            .select('amount, created_at')
+            .eq('merchant_id', merchantId);
+
+        if (!ledgerErr && Array.isArray(ledgerRows) && ledgerRows.length > 0) {
+            entries = ledgerRows.map((row: any) => ({
+                amount: Number(row.amount || 0),
+                createdAtMs: new Date(row.created_at).getTime(),
+            }));
+        } else {
+            const { data: deliveredOrders } = await supabase
+                .from('orders')
+                .select('subtotal, total_price, delivery_fee, service_fee, settled_at, created_at')
+                .eq('merchant_id', merchantId)
+                .eq('status', 'delivered');
+
+            if (Array.isArray(deliveredOrders)) {
+                entries = deliveredOrders.map((o: any) => {
+                    const subtotal = Number(o.subtotal || 0);
+                    const amount =
+                        subtotal > 0
+                            ? subtotal
+                            : Math.max(
+                                  0,
+                                  Number(o.total_price || 0) -
+                                      Number(o.delivery_fee || 0) -
+                                      Number(o.service_fee || 0),
+                              );
+                    const ts = new Date(o.settled_at || o.created_at).getTime();
+                    return { amount, createdAtMs: ts };
+                });
+            }
+        }
+
+        let todayEarnings = 0;
+        let todayOrders = 0;
+        let weekEarnings = 0;
+        let weekOrders = 0;
+        let monthEarnings = 0;
+        let monthOrders = 0;
+
+        for (const item of entries) {
+            if (!Number.isFinite(item.createdAtMs)) continue;
+            if (item.createdAtMs >= monthStartMs) {
+                monthEarnings += item.amount;
+                monthOrders += 1;
+            }
+            if (item.createdAtMs >= weekStartMs) {
+                weekEarnings += item.amount;
+                weekOrders += 1;
+            }
+            if (item.createdAtMs >= todayStartMs) {
+                todayEarnings += item.amount;
+                todayOrders += 1;
+            }
+        }
+
+        todayEarnings = Number(todayEarnings.toFixed(2));
+        weekEarnings = Number(weekEarnings.toFixed(2));
+        monthEarnings = Number(monthEarnings.toFixed(2));
+
+        const normalizedPeriod = String(period || 'all').toLowerCase();
+        const filteredEarnings =
+            normalizedPeriod === 'today'
+                ? todayEarnings
+                : normalizedPeriod === 'week'
+                  ? weekEarnings
+                  : normalizedPeriod === 'month'
+                    ? monthEarnings
+                    : Number(earnings.total_earnings || 0);
+
+        const filteredOrders =
+            normalizedPeriod === 'today'
+                ? todayOrders
+                : normalizedPeriod === 'week'
+                  ? weekOrders
+                  : normalizedPeriod === 'month'
+                    ? monthOrders
+                    : entries.length;
+
+        return {
+            ...earnings,
+            today_earnings: todayEarnings,
+            todayEarnings,
+            week_earnings: weekEarnings,
+            weekEarnings,
+            month_earnings: monthEarnings,
+            monthEarnings,
+            today_orders: todayOrders,
+            todayOrders,
+            week_orders: weekOrders,
+            weekOrders,
+            month_orders: monthOrders,
+            monthOrders,
+            all_orders: entries.length,
+            allOrders: entries.length,
+            filtered_earnings: filteredEarnings,
+            filteredEarnings,
+            filtered_orders: filteredOrders,
+            filteredOrders,
+        };
     }
 
     async getEarnings(merchantId: string) {

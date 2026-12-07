@@ -863,7 +863,8 @@ export class MerchantController {
             );
             if (!result.success) return sendResponse(res, 404, false, 'Merchant not found');
 
-            const earnings = await earningsService.getHistory(result.data.id);
+            const period = typeof req.query?.period === 'string' ? req.query.period : undefined;
+            const earnings = await earningsService.getHistory(result.data.id, period);
             return sendResponse(res, 200, true, 'Earnings fetched', earnings);
         } catch (error: any) {
             return sendResponse(res, 500, false, error.message);
