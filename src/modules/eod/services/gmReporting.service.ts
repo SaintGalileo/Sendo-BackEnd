@@ -60,6 +60,7 @@ export interface TrendPoint {
   couriers_contacted: number | null;
   couriers_recruited: number | null;
   orders_completed: number | null;
+  social_media_posts: number | null;
   engineer_entries: number | null;
 }
 
@@ -424,6 +425,11 @@ export async function buildGmOverview(
     const cityAdminPulses = weekPulses.filter((p) => p.pulse_role === 'city_admin');
     const engineerPulses = weekPulses.filter((p) => p.pulse_role === 'engineer');
     const cityOrderValues = ordersCities.map((c) => orders.get(`${c}|${weekStart}`) ?? null);
+    const weekCityReports = weeklies.filter((w) => {
+      if (w.week_start_date !== weekStart) return false;
+      const member = roster.find((m) => m.user_id === w.user_id);
+      return member?.pulse_role === 'city_admin';
+    });
     return {
       weekStart,
       weekEnd,
@@ -434,6 +440,7 @@ export async function buildGmOverview(
       couriers_contacted: sumOrNull(cityAdminPulses.map((p) => p.couriers_contacted)),
       couriers_recruited: sumOrNull(cityAdminPulses.map((p) => p.couriers_recruited)),
       orders_completed: sumOrNull(cityOrderValues),
+      social_media_posts: sumOrNull(weekCityReports.map((w) => w.social_media_post_count)),
       engineer_entries: engineerPulses.length ? engineerPulses.length : null,
     };
   });
