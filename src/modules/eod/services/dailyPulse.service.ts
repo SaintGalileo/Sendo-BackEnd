@@ -7,9 +7,11 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { EARLIEST_REPORT_DATE, PulseRole } from '../eod.constants';
 import { EodHttpError, toEodError } from '../eod.errors';
 import { isReportingDay, lagosDateOf } from '../lagosTime';
+import { loggedByName, resolveUserDisplayNames } from './auditNames.service';
+import { resolveCouriersByIds, resolveMerchantsByIds } from './eodPickers.service';
 
 export const PULSE_COLUMNS =
-  'id, user_id, pulse_role, city, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced, worked_on, challenges, submitted_late, created_at, updated_at';
+  'id, user_id, pulse_role, city, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, merchant_signed_up_ids, courier_recruited_ids, issues_faced, worked_on, challenges, submitted_late, gm_note, created_by, updated_by, created_at, updated_at';
 
 export interface DailyPulse {
   id: string;
@@ -21,13 +23,24 @@ export interface DailyPulse {
   merchants_signed_up: number | null;
   couriers_contacted: number | null;
   couriers_recruited: number | null;
+  merchant_signed_up_ids?: string[];
+  courier_recruited_ids?: string[];
   issues_faced: string | null;
   worked_on: string | null;
   challenges: string | null;
   /** First submitted after the 21:00 marker on the report day. Set by the database. */
   submitted_late: boolean;
+  gm_note?: string | null;
+  created_by: string | null;
+  updated_by: string | null;
   created_at: string;
   updated_at: string;
+  /** Present when created_by is someone other than the employee (usually the GM). */
+  logged_by_name?: string | null;
+  /** Resolved store names for merchant_signed_up_ids (never raw UUIDs in the UI). */
+  merchant_signed_up_entities?: Array<{ id: string; name: string }>;
+  /** Resolved courier names for courier_recruited_ids. */
+  courier_recruited_entities?: Array<{ id: string; name: string }>;
 }
 
 /**
@@ -101,12 +114,18 @@ export interface CityAdminPulseValues {
   merchants_signed_up: number;
   couriers_contacted: number;
   couriers_recruited: number;
+  merchant_signed_up_ids: string[];
+  courier_recruited_ids: string[];
   issues_faced: string;
+  /** GM-only; ignored for roster self-saves by the database trigger. */
+  gm_note?: string | null;
 }
 
 export interface EngineerPulseValues {
   worked_on: string;
   challenges: string;
+  /** GM-only; ignored for roster self-saves by the database trigger. */
+  gm_note?: string | null;
 }
 
 /**
@@ -130,4 +149,45 @@ export async function upsertOwnPulse(
     .single();
   if (error) throw toEodError(error);
   return data as DailyPulse;
+}
+
+/** Attach logged_by_name and resolved merchant/courier names for display. */
+export async function withPulseAuditNames(
+  client: SupabaseClient,
+  pulses: DailyPulse[],
+): Promise<DailyPulse[]> {
+  if (!pulses.length) return pulses;
+  const names = await resolveUserDisplayNames(
+    client,
+    pulses.map((p) => p.created_by),
+  );
+  const merchantIds = pulses.flatMap((p) => p.merchant_signed_up_ids ?? []);
+  const courierIds = pulses.flatMap((p) => p.courier_recruited_ids ?? []);
+  const [merchants, couriers] = await Promise.all([
+    resolveMerchantsByIds(client, merchantIds),
+    resolveCouriersByIds(client, courierIds),
+  ]);
+  const merchantName = new Map(merchants.map((m) => [m.id, m.name]));
+  const courierName = new Map(couriers.map((c) => [c.id, c.name]));
+  return pulses.map((p) => ({
+    ...p,
+    logged_by_name: loggedByName(p.created_by, p.user_id, names),
+    merchant_signed_up_entities: (p.merchant_signed_up_ids ?? []).map((id) => ({
+      id,
+      name: merchantName.get(id) ?? 'Unknown store',
+    })),
+    courier_recruited_entities: (p.courier_recruited_ids ?? []).map((id) => ({
+      id,
+      name: courierName.get(id) ?? 'Unknown courier',
+    })),
+  }));
+}
+
+export async function withPulseAuditName(
+  client: SupabaseClient,
+  pulse: DailyPulse | null,
+): Promise<DailyPulse | null> {
+  if (!pulse) return null;
+  const [enriched] = await withPulseAuditNames(client, [pulse]);
+  return enriched ?? pulse;
 }

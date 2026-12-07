@@ -16,15 +16,17 @@ import {
 import { lastDaysWindow } from '../coverage';
 import { MAX_DAILY_ENGINEER_TEXT, NONE_TEXT } from '../eod.constants';
 
+const GUID = '00000000-0000-4000-8000-000000000001';
+const GUID_B = '00000000-0000-4000-8000-000000000002';
+const GUID_C = '00000000-0000-4000-8000-000000000003';
+
 const VALID_CITY_ADMIN = {
   merchants_contacted: 5,
-  merchants_signed_up: 2,
   couriers_contacted: 3,
-  couriers_recruited: 1,
+  merchant_signed_up_ids: [GUID, GUID_B],
+  courier_recruited_ids: [GUID_C],
   issues_faced: 'Power cut in the afternoon',
 };
-
-const GUID = '00000000-0000-4000-8000-000000000001';
 
 type AnyOutcome = { ok: true; value: any } | { ok: false; errors: string[] };
 
@@ -39,9 +41,17 @@ function expectFail(outcome: AnyOutcome): string[] {
 }
 
 describe('daily pulse validation (City Admin)', () => {
-  it('accepts whole, non-negative counts and keeps the values', () => {
+  it('accepts whole, non-negative counts and derives signup counts from IDs', () => {
     const value = expectOk(validateWith(cityAdminPulseSchema, VALID_CITY_ADMIN));
     expect(value.merchants_contacted).toBe(5);
+    expect(value.merchants_signed_up).toBe(2);
+    expect(value.couriers_recruited).toBe(1);
+    expect(value.merchant_signed_up_ids).toEqual([GUID, GUID_B]);
+  });
+
+  it('rejects a missing signup ID array', () => {
+    const { merchant_signed_up_ids: _omit, ...rest } = VALID_CITY_ADMIN;
+    expectFail(validateWith(cityAdminPulseSchema, rest));
   });
 
   it('turns blank issues into the explicit "None" marker, not an empty string', () => {
@@ -56,8 +66,9 @@ describe('daily pulse validation (City Admin)', () => {
   it.each([
     ['a negative count', { merchants_contacted: -1 }],
     ['a fraction', { couriers_contacted: 1.5 }],
-    ['a numeric string', { merchants_signed_up: '4' }],
-    ['a value above the ceiling', { couriers_recruited: 100001 }],
+    ['a numeric string for contacted', { merchants_contacted: '4' }],
+    ['a value above the ceiling', { couriers_contacted: 100001 }],
+    ['a non-uuid signup id', { merchant_signed_up_ids: ['not-a-uuid'] }],
     ['a boolean', { merchants_contacted: true }],
     ['null for a required count', { merchants_contacted: null }],
   ])('rejects %s', (_label, patch) => {

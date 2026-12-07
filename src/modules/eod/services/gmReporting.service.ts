@@ -27,8 +27,8 @@ import {
   weeklyDueAt,
 } from '../lagosTime';
 import type { ReportFilters } from '../eod.validation';
-import { DailyPulse, PULSE_COLUMNS } from './dailyPulse.service';
-import { ordersCompletedForCity, WeeklyReport } from './weeklyReport.service';
+import { DailyPulse, PULSE_COLUMNS, withPulseAuditNames } from './dailyPulse.service';
+import { ordersCompletedForCity, WeeklyReport, withWeeklyAuditNames } from './weeklyReport.service';
 import { GmPriority, PRIORITY_COLUMNS } from './gmPriority.service';
 
 export interface RosterMember {
@@ -65,7 +65,7 @@ export interface TrendPoint {
 }
 
 export interface Flag {
-  kind: 'slowed' | 'issue' | 'challenge' | 'blocker';
+  kind: 'slowed' | 'issue' | 'challenge' | 'blocker' | 'gm_note';
   userId: string;
   displayName: string;
   date: string;
@@ -134,7 +134,7 @@ const CITY_ADMIN_METRICS = [
 
 const METRIC_LABELS: Record<string, string> = {
   engineer_entries: 'Engineer daily entries',
-  submittedDays: 'Submitted daily entries',
+  submittedDays: 'Person-days submitted',
   merchants_contacted: 'Merchants Contacted',
   merchants_signed_up: 'Merchants Signed Up',
   couriers_contacted: 'Couriers Contacted',
@@ -236,7 +236,7 @@ async function fetchPulses(client: SupabaseClient, userIds: string[], from: stri
     .lte('report_date', to)
     .order('report_date', { ascending: true });
   if (error) throw toEodError(error);
-  return (data ?? []) as DailyPulse[];
+  return withPulseAuditNames(client, (data ?? []) as DailyPulse[]);
 }
 
 async function fetchWeeklies(client: SupabaseClient, userIds: string[], weekStarts: string[]): Promise<WeeklyReport[]> {
@@ -247,7 +247,7 @@ async function fetchWeeklies(client: SupabaseClient, userIds: string[], weekStar
     .in('user_id', userIds)
     .in('week_start_date', weekStarts);
   if (error) throw toEodError(error);
-  return (data ?? []) as WeeklyReport[];
+  return withWeeklyAuditNames(client, (data ?? []) as WeeklyReport[]);
 }
 
 async function fetchPriorities(
@@ -303,8 +303,14 @@ function flagsFor(member: RosterMember, pulses: DailyPulse[], weeklies: WeeklyRe
     if (p.challenges && p.challenges.trim() && p.challenges !== NONE_TEXT) {
       flags.push({ kind: 'challenge', userId: member.user_id, displayName: name, date: p.report_date, text: p.challenges });
     }
+    if (p.gm_note && p.gm_note.trim()) {
+      flags.push({ kind: 'gm_note', userId: member.user_id, displayName: name, date: p.report_date, text: p.gm_note.trim() });
+    }
   }
   for (const w of weeklies) {
+    if (w.gm_note && w.gm_note.trim()) {
+      flags.push({ kind: 'gm_note', userId: member.user_id, displayName: name, date: w.week_start_date, text: w.gm_note.trim() });
+    }
     if (w.status !== 'submitted') continue;
     if (w.slowed_progress && w.slowed_progress.trim()) {
       flags.push({ kind: 'slowed', userId: member.user_id, displayName: name, date: w.week_start_date, text: w.slowed_progress });
@@ -430,10 +436,13 @@ export async function buildGmOverview(
       const member = roster.find((m) => m.user_id === w.user_id);
       return member?.pulse_role === 'city_admin';
     });
+    // Person-days: calendar reporting days × people in the filtered roster (not calendar days alone).
+    const calendarDays = start <= end ? expectedReportingDaysBetween(start, end).length : 0;
+    const expectedPersonDays = calendarDays * roster.length;
     return {
       weekStart,
       weekEnd,
-      expectedDays: start <= end ? expectedReportingDaysBetween(start, end).length : 0,
+      expectedDays: expectedPersonDays,
       submittedDays: weekPulses.length,
       merchants_contacted: sumOrNull(cityAdminPulses.map((p) => p.merchants_contacted)),
       merchants_signed_up: sumOrNull(cityAdminPulses.map((p) => p.merchants_signed_up)),

@@ -47,13 +47,24 @@ import {
   listPulsesForUser,
   pulseDateProblem,
   upsertOwnPulse,
+  withPulseAuditName,
+  withPulseAuditNames,
 } from './services/dailyPulse.service';
+import {
+  assertVerifiedSignupIds,
+  listVerifiedCouriersForPicker,
+  listVerifiedMerchantsForPicker,
+  parseIdsQuery,
+  resolveCouriersByIds,
+  resolveMerchantsByIds,
+} from './services/eodPickers.service';
 import {
   assertWeekAllowed,
   buildOwnWeeklyView,
   weekProblem,
   getWeeklyReportForUser,
   saveOwnWeeklyReport,
+  withWeeklyAuditNames,
 } from './services/weeklyReport.service';
 import {
   createPriority,
@@ -139,6 +150,79 @@ eodRouter.get(
 );
 
 // ---------------------------------------------------------------------------------------------
+// Verified merchant / courier pickers for City Admin signup fields
+// ---------------------------------------------------------------------------------------------
+
+eodRouter.get(
+  '/pickers/merchants',
+  requireTeamMember,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const team = teamOf(res);
+    const ids = parseIdsQuery(req.query.ids);
+    if (ids.length) {
+      const rows = await resolveMerchantsByIds(ctx.client, ids);
+      return res.json({ success: true, data: rows });
+    }
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const city =
+      typeof req.query.city === 'string' && req.query.city.trim()
+        ? req.query.city.trim()
+        : team.city;
+    const rows = await listVerifiedMerchantsForPicker(ctx.client, { city, search });
+    res.json({ success: true, data: rows });
+  }),
+);
+
+eodRouter.get(
+  '/pickers/couriers',
+  requireTeamMember,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const ids = parseIdsQuery(req.query.ids);
+    if (ids.length) {
+      const rows = await resolveCouriersByIds(ctx.client, ids);
+      return res.json({ success: true, data: rows });
+    }
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const rows = await listVerifiedCouriersForPicker(ctx.client, { search });
+    res.json({ success: true, data: rows });
+  }),
+);
+
+// Also available to GM/readers when editing someone else's pulse.
+eodRouter.get(
+  '/gm/pickers/merchants',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const ids = parseIdsQuery(req.query.ids);
+    if (ids.length) {
+      const rows = await resolveMerchantsByIds(ctx.client, ids);
+      return res.json({ success: true, data: rows });
+    }
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const city = typeof req.query.city === 'string' ? req.query.city : undefined;
+    const rows = await listVerifiedMerchantsForPicker(ctx.client, { city, search });
+    res.json({ success: true, data: rows });
+  }),
+);
+
+eodRouter.get(
+  '/gm/pickers/couriers',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const ids = parseIdsQuery(req.query.ids);
+    if (ids.length) {
+      const rows = await resolveCouriersByIds(ctx.client, ids);
+      return res.json({ success: true, data: rows });
+    }
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const rows = await listVerifiedCouriersForPicker(ctx.client, { search });
+    res.json({ success: true, data: rows });
+  }),
+);
+
+// ---------------------------------------------------------------------------------------------
 // Daily pulses (City Admins and Engineer)
 // ---------------------------------------------------------------------------------------------
 
@@ -152,7 +236,7 @@ eodRouter.get(
     if (!parsed.ok) return invalid(res, parsed.errors);
 
     const { from, to } = parsed.value;
-    const pulses = await listOwnPulses(ctx.client, from, to);
+    const pulses = await withPulseAuditNames(ctx.client, await listOwnPulses(ctx.client, from, to));
     res.json({
       success: true,
       data: {
@@ -182,7 +266,7 @@ eodRouter.get(
     if (!date.ok) return invalid(res, date.errors);
 
     const now = new Date();
-    const pulse = await getPulseForUser(ctx.client, ctx.userId, date.value);
+    const pulse = await withPulseAuditName(ctx.client, await getPulseForUser(ctx.client, ctx.userId, date.value));
     res.json({
       success: true,
       data: {
@@ -212,11 +296,24 @@ eodRouter.put(
 
     const now = new Date();
     assertReportingDateAllowed(date.value, now);
-    const pulse = await upsertOwnPulse(ctx.client, {
-      userId: ctx.userId,
-      reportDate: date.value,
-      values: body.value,
-    });
+    if (team.pulse_role === 'city_admin') {
+      const cityValues = body.value as CityAdminPulseValues;
+      await assertVerifiedSignupIds(ctx.client, {
+        merchantIds: cityValues.merchant_signed_up_ids,
+        courierIds: cityValues.courier_recruited_ids,
+        city: team.city,
+      });
+    }
+    // Roster self-saves must not write gm_note (trigger also clears it).
+    const safeValues = { ...body.value, gm_note: undefined };
+    const pulse = await withPulseAuditName(
+      ctx.client,
+      await upsertOwnPulse(ctx.client, {
+        userId: ctx.userId,
+        reportDate: date.value,
+        values: safeValues,
+      }),
+    );
     res.json({ success: true, data: pulse });
   }),
 );
@@ -261,7 +358,7 @@ eodRouter.put(
 
     const now = new Date();
     assertWeekAllowed(week.value, now);
-    const { version, ...fields } = body.value;
+    const { version, gm_note: _ignoredGmNote, ...fields } = body.value;
     const report = await saveOwnWeeklyReport(ctx.client, {
       userId: ctx.userId,
       weekStart: week.value,
@@ -512,7 +609,7 @@ eodRouter.get(
     const member = await loadRosterMember(ctx.client, userId.value);
     if (!member) throw new EodHttpError(404, 'That person is not on the EOD roster.');
     const now = new Date();
-    const pulse = await getPulseForUser(ctx.client, userId.value, date.value);
+    const pulse = await withPulseAuditName(ctx.client, await getPulseForUser(ctx.client, userId.value, date.value));
     res.json({
       success: true,
       data: {
@@ -542,11 +639,22 @@ eodRouter.put(
     if (!body.ok) return invalid(res, body.errors);
 
     assertReportingDateAllowed(date.value, new Date(), { gm: true });
-    const pulse = await upsertOwnPulse(ctx.client, {
-      userId: userId.value,
-      reportDate: date.value,
-      values: body.value,
-    });
+    if (member.pulse_role === 'city_admin') {
+      const cityValues = body.value as CityAdminPulseValues;
+      await assertVerifiedSignupIds(ctx.client, {
+        merchantIds: cityValues.merchant_signed_up_ids,
+        courierIds: cityValues.courier_recruited_ids,
+        city: member.city,
+      });
+    }
+    const pulse = await withPulseAuditName(
+      ctx.client,
+      await upsertOwnPulse(ctx.client, {
+        userId: userId.value,
+        reportDate: date.value,
+        values: body.value,
+      }),
+    );
     res.json({ success: true, data: pulse });
   }),
 );
@@ -562,9 +670,13 @@ eodRouter.get(
 
     const member = await loadRosterMember(ctx.client, userId.value);
     if (!member) throw new EodHttpError(404, 'That person is not on the EOD roster.');
-    const report = await getWeeklyReportForUser(ctx.client, userId.value, week.value);
+    const reportRaw = await getWeeklyReportForUser(ctx.client, userId.value, week.value);
+    const report = reportRaw ? (await withWeeklyAuditNames(ctx.client, [reportRaw]))[0] ?? reportRaw : null;
     const weekEnd = saturdayOf(week.value);
-    const dailyEntries = await listPulsesForUser(ctx.client, userId.value, week.value, weekEnd);
+    const dailyEntries = await withPulseAuditNames(
+      ctx.client,
+      await listPulsesForUser(ctx.client, userId.value, week.value, weekEnd),
+    );
     res.json({
       success: true,
       data: {
