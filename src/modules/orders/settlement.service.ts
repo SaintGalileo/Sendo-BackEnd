@@ -65,9 +65,13 @@ export class OrderSettlementService {
     }
 
     computeCourierPayout(order: any): number {
+        const deliveryFee = Number(order?.delivery_fee || 0);
         const stored = Number(order?.courier_earning || 0);
-        if (stored > 0) return Math.round(stored * 100) / 100;
-        return locationService.calculateCourierEarning(Number(order?.delivery_fee || 0));
+        if (stored > 0) {
+            const capped = deliveryFee > 0 ? Math.min(stored, deliveryFee) : stored;
+            return Math.round(capped * 100) / 100;
+        }
+        return locationService.calculateCourierEarning(deliveryFee);
     }
 
     async settleMerchantForOrder(

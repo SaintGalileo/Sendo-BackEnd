@@ -11,6 +11,7 @@ import {
     LatLng,
     MAX_BICYCLE_PICKUP_KM,
     MAX_NEAREST_COURIER_PICKUP_KM,
+    normalizeRideType,
     parseLatLng,
 } from '../orders/location.service';
 import { orderSettlementService } from '../orders/settlement.service';
@@ -125,13 +126,15 @@ export class CourierService {
         const { merchantPoint, customerPoint } = this.extractOrderPoints(order);
 
         if (merchantPoint && customerPoint) {
+            const rideType = normalizeRideType(order?.ride_type);
             const trip = await locationService.calculateTwoLegTrip(
                 courierPoint,
                 merchantPoint,
                 customerPoint,
-                options,
+                { ...options, rideType },
             );
-            const effectiveFee = Math.max(trip.fee, existingDeliveryFee);
+            // Always base courier payout on the delivery fee actually charged to the customer when present
+            const effectiveFee = existingDeliveryFee > 0 ? existingDeliveryFee : trip.fee;
             const courierEarning = locationService.calculateCourierEarning(effectiveFee);
             return {
                 courierEarning,
