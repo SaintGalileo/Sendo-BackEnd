@@ -59,15 +59,25 @@ const dailyText = (max: number) => Joi.string().trim().max(max).empty('').defaul
 
 export const cityAdminPulseSchema = Joi.object({
   merchants_contacted: dailyCount.required(),
-  merchants_signed_up: dailyCount.required(),
   couriers_contacted: dailyCount.required(),
-  couriers_recruited: dailyCount.required(),
+  /** Selected verified merchants; count is derived from the array length. */
+  merchant_signed_up_ids: Joi.array().items(guid).unique().max(MAX_COUNT).required(),
+  courier_recruited_ids: Joi.array().items(guid).unique().max(MAX_COUNT).required(),
+  /** Optional client-supplied counts; overwritten from the ID arrays. */
+  merchants_signed_up: dailyCount.optional(),
+  couriers_recruited: dailyCount.optional(),
   issues_faced: dailyText(MAX_DAILY_ISSUES_TEXT),
-});
+  gm_note: optionalText(2000),
+}).custom((value) => ({
+  ...value,
+  merchants_signed_up: value.merchant_signed_up_ids.length,
+  couriers_recruited: value.courier_recruited_ids.length,
+}));
 
 export const engineerPulseSchema = Joi.object({
   worked_on: requiredText(MAX_DAILY_ENGINEER_TEXT).required(),
   challenges: dailyText(MAX_DAILY_ENGINEER_TEXT),
+  gm_note: optionalText(2000),
 });
 
 const BLOCKED_NEEDS_REASON = 'A blocked task needs a one-line reason.';
@@ -154,6 +164,7 @@ export const cityAdminWeeklySchema = Joi.object({
     otherwise: optionalText(4000),
   }),
   sunday_extras: sundayExtras,
+  gm_note: optionalText(2000),
 }).custom((value, helpers) => {
   const count = value.social_media_post_count;
   const links = Array.isArray(value.social_media_links) ? value.social_media_links : [];
@@ -195,6 +206,7 @@ export const engineerWeeklySchema = Joi.object({
     otherwise: optionalText(4000),
   }),
   sunday_extras: sundayExtras,
+  gm_note: optionalText(2000),
   // outstanding_work / blockers are legacy — not accepted on write (avoids nulling history).
 });
 

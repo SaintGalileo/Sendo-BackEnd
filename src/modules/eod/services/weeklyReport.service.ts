@@ -15,6 +15,7 @@ import {
   sundayOf,
   weeklyDueAt,
 } from '../lagosTime';
+import { loggedByName, resolveUserDisplayNames } from './auditNames.service';
 import { DailyPulse, listOwnPulses } from './dailyPulse.service';
 import { GmPriority, listMyPublishedPriorities } from './gmPriority.service';
 
@@ -45,8 +46,13 @@ export interface WeeklyReport {
   next_week_priorities: string | null;
   /** Optional notes when work happened on Sunday (review day). */
   sunday_extras: string | null;
+  gm_note?: string | null;
+  created_by?: string | null;
+  updated_by?: string | null;
   created_at: string;
   updated_at: string;
+  /** Present when created_by is someone other than the employee (usually the GM). */
+  logged_by_name?: string | null;
 }
 
 const WEEKLY_COLUMNS = '*';
@@ -251,7 +257,7 @@ export async function buildOwnWeeklyView(
           ? 'Review your week on Sunday. Daily totals are filled in automatically.'
           : 'This week is closed. Only the GM can change it.',
     },
-    report,
+    report: report ? (await withWeeklyAuditNames(client, [report]))[0] ?? report : null,
     coverage: {
       days: coverage.days.map((d) => ({ date: d.date, status: d.status, late: d.late, submitted: byDate.get(d.date) ?? null })),
       expected: coverage.expected,
@@ -263,4 +269,19 @@ export async function buildOwnWeeklyView(
     dailyEntries: pulses,
     targets: allTargets.filter((t) => t.week_start_date === args.weekStart),
   };
+}
+
+export async function withWeeklyAuditNames(
+  client: SupabaseClient,
+  reports: WeeklyReport[],
+): Promise<WeeklyReport[]> {
+  if (!reports.length) return reports;
+  const names = await resolveUserDisplayNames(
+    client,
+    reports.map((r) => r.created_by),
+  );
+  return reports.map((r) => ({
+    ...r,
+    logged_by_name: loggedByName(r.created_by, r.user_id, names),
+  }));
 }

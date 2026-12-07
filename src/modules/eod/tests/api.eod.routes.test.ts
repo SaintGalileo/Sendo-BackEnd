@@ -108,9 +108,9 @@ function futureReportingDay(): string {
 
 const VALID_CITY_ADMIN_PULSE = {
   merchants_contacted: 5,
-  merchants_signed_up: 2,
   couriers_contacted: 3,
-  couriers_recruited: 1,
+  merchant_signed_up_ids: [] as string[],
+  courier_recruited_ids: [] as string[],
   issues_faced: '',
 };
 
