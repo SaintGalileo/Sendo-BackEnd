@@ -476,13 +476,17 @@ export class CourierService {
 
         const { data: order, error: orderError } = await supabase
             .from('orders')
-            .select(
-                'status, courier_id, ride_type, driver_pickup_code, delivery_fee, delivery_lat, delivery_lng, merchant:merchants(latitude, longitude, city), address:addresses(latitude, longitude)',
-            )
+            .select('*, merchant:merchants(*), address:addresses(*)')
             .eq('id', orderId)
             .single();
 
-        if (orderError) throw new Error('Order not found');
+        if (orderError) {
+            if (orderError.code === 'PGRST116') {
+                throw new Error('Order not found');
+            }
+            throw new Error(orderError.message || 'Order not found');
+        }
+        if (!order) throw new Error('Order not found');
         if (order.courier_id) throw new Error('Order already assigned');
         if (order.status !== OrderStatus.READY_FOR_PICKUP) {
             throw new Error('Order is not ready for pickup yet');
