@@ -67,7 +67,7 @@ export const cityAdminPulseSchema = Joi.object({
   merchants_signed_up: dailyCount.optional(),
   couriers_recruited: dailyCount.optional(),
   issues_faced: dailyText(MAX_DAILY_ISSUES_TEXT),
-  gm_note: optionalText(2000),
+  // gm_note is set only via PATCH .../gm-note (not on full pulse upsert).
 }).custom((value) => ({
   ...value,
   merchants_signed_up: value.merchant_signed_up_ids.length,
@@ -77,7 +77,7 @@ export const cityAdminPulseSchema = Joi.object({
 export const engineerPulseSchema = Joi.object({
   worked_on: requiredText(MAX_DAILY_ENGINEER_TEXT).required(),
   challenges: dailyText(MAX_DAILY_ENGINEER_TEXT),
-  gm_note: optionalText(2000),
+  // gm_note is set only via PATCH .../gm-note.
 });
 
 const BLOCKED_NEEDS_REASON = 'A blocked task needs a one-line reason.';
@@ -164,7 +164,7 @@ export const cityAdminWeeklySchema = Joi.object({
     otherwise: optionalText(4000),
   }),
   sunday_extras: sundayExtras,
-  gm_note: optionalText(2000),
+  // gm_note is set only via PATCH .../gm-note.
 }).custom((value, helpers) => {
   const count = value.social_media_post_count;
   const links = Array.isArray(value.social_media_links) ? value.social_media_links : [];
@@ -206,7 +206,7 @@ export const engineerWeeklySchema = Joi.object({
     otherwise: optionalText(4000),
   }),
   sunday_extras: sundayExtras,
-  gm_note: optionalText(2000),
+  // gm_note is set only via PATCH .../gm-note.
   // outstanding_work / blockers are legacy — not accepted on write (avoids nulling history).
 });
 
@@ -277,6 +277,16 @@ export const filterQuerySchema = Joi.object({
 
 export const leaderboardQuerySchema = Joi.object({
   period: Joi.string().valid('week', 'month', 'quarter', 'year', 'all').default('week'),
+}).unknown(false);
+
+/** GM-only: actionable private note on an existing pulse or weekly report. */
+export const gmNoteSchema = Joi.object({
+  gm_note: optionalText(2000).required(),
+}).unknown(false);
+
+/** GM-only: why this pulse/weekly is being backfilled or edited (audit trail). */
+export const gmEditReasonSchema = Joi.object({
+  edit_reason: requiredText(2000).required(),
 }).unknown(false);
 
 export const exportQuerySchema = filterQuerySchema.keys({

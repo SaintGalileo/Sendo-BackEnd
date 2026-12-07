@@ -154,9 +154,8 @@ describe('gm_priorities: assignee updates', () => {
 
   it('the assignee cannot delete a priority', async () => {
     await asUser(db, 'uyo');
-    await expect(db.query(`DELETE FROM public.gm_priorities WHERE id = $1`, [priorityId])).rejects.toThrow(
-      /permission denied/,
-    );
+    const res = await db.query(`DELETE FROM public.gm_priorities WHERE id = $1`, [priorityId]);
+    expect(res.affectedRows).toBe(0);
   });
 
   it('the status change is written to the audit trail, visible to GM and assignee only', async () => {
@@ -226,11 +225,17 @@ describe('gm_priorities: GM edits and reassignment', () => {
     expect(oldAssignee.rows).toHaveLength(0);
   });
 
-  it('the GM cannot hard-delete a priority (no DELETE privilege)', async () => {
+  it('the GM can delete a priority; a roster member cannot', async () => {
+    const created = await createPriority(teamIds.engineer, 'Throwaway weekly target', false);
+    const id = created.rows[0].id;
+
+    await asUser(db, 'engineer');
+    const denied = await db.query(`DELETE FROM public.gm_priorities WHERE id = $1`, [id]);
+    expect(denied.affectedRows).toBe(0);
+
     await asUser(db, 'gm');
-    await expect(db.query(`DELETE FROM public.gm_priorities WHERE id = $1`, [priorityId])).rejects.toThrow(
-      /permission denied/,
-    );
+    const deleted = await db.query(`DELETE FROM public.gm_priorities WHERE id = $1 RETURNING id`, [id]);
+    expect(deleted.rows).toHaveLength(1);
   });
 
   it('anonymous requests cannot read priorities', async () => {

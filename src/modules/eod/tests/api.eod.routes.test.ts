@@ -172,8 +172,11 @@ describe('authentication and roles', () => {
       ['GET', '/eod/gm/priorities'],
       ['POST', '/eod/gm/priorities', { assignee_id: TEAM_ID, title: 'x', week_start_date: '2026-11-30', deadline_date: '2026-12-04' }],
       ['PATCH', `/eod/gm/priorities/${PRIORITY_ID}`, { title: 'x' }],
+      ['DELETE', `/eod/gm/priorities/${PRIORITY_ID}`],
       ['PUT', '/eod/gm/priorities/rank', { assignee_id: TEAM_ID, week_start_date: '2026-11-30', ordered_ids: [] }],
       ['GET', `/eod/gm/priorities/${PRIORITY_ID}/events`],
+      ['PATCH', `/eod/gm/people/${UID_UYO}/pulses/2026-12-03/gm-note`, { gm_note: 'Follow up' }],
+      ['PATCH', `/eod/gm/people/${UID_UYO}/weekly/2026-11-30/gm-note`, { gm_note: 'Follow up' }],
       ['GET', '/eod/gm/export?week=2026-11-30&format=pdf'],
       ['GET', '/eod/gm/export?week=2026-11-30&format=csv'],
     ];
@@ -368,12 +371,32 @@ describe('super-admin read access and GM-only writes', () => {
     state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
     const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${openReportingDay()}`, {
       token: tokens.gm(),
-      body: VALID_CITY_ADMIN_PULSE,
+      body: { ...VALID_CITY_ADMIN_PULSE, edit_reason: 'Phone submission was missed; backfilling from notes.' },
     });
     expect(res.status).toBe(200);
     const write = state.writes.find((w) => w.table === 'daily_pulses');
     expect(write?.method).toBe('upsert');
     expect(write?.payload).toMatchObject({ user_id: UID_UYO, merchants_contacted: 5 });
+    const audit = state.writes.find((w) => w.table === 'eod_report_edit_events');
+    expect(audit?.method).toBe('insert');
+    expect(audit?.payload).toMatchObject({
+      kind: 'daily_pulse',
+      subject_user_id: UID_UYO,
+      action: 'create',
+      reason: 'Phone submission was missed; backfilling from notes.',
+      actor_user_id: UID_GM,
+    });
+  });
+
+  it('the GM edit route refuses a save without an audit reason', async () => {
+    state.isGm = true;
+    state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
+    const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${openReportingDay()}`, {
+      token: tokens.gm(),
+      body: VALID_CITY_ADMIN_PULSE,
+    });
+    expect(res.status).toBe(400);
+    expect(state.writes).toHaveLength(0);
   });
 
   it('the GM edit route refuses a date before the launch floor (2 December 2026)', async () => {
@@ -381,7 +404,7 @@ describe('super-admin read access and GM-only writes', () => {
     state.team = { id: TEAM_ID, user_id: UID_UYO, pulse_role: 'city_admin', city: 'Uyo', display_name: 'Blair', active: true };
     const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/2026-11-30`, {
       token: tokens.gm(),
-      body: VALID_CITY_ADMIN_PULSE,
+      body: { ...VALID_CITY_ADMIN_PULSE, edit_reason: 'Testing launch floor.' },
     });
     expect(res.status).toBe(422);
     expect(res.json.message).toMatch(/2 December 2026/);
@@ -393,7 +416,7 @@ describe('super-admin read access and GM-only writes', () => {
     state.team = null;
     const res = await call('PUT', `/eod/gm/people/${UID_UYO}/pulses/${openReportingDay()}`, {
       token: tokens.gm(),
-      body: VALID_CITY_ADMIN_PULSE,
+      body: { ...VALID_CITY_ADMIN_PULSE, edit_reason: 'Would edit if on roster.' },
     });
     expect(res.status).toBe(404);
     expect(state.writes).toHaveLength(0);

@@ -74,14 +74,18 @@ describe('EOD migrations: table catalogue', () => {
     expect(publicGrants.rows[0].n).toBe(0);
   });
 
-  it('authenticated can never DELETE from any EOD table (retention is append-only in practice)', async () => {
-    for (const table of ['daily_pulses', 'gm_priorities', 'gm_priority_status_events', 'team_members', 'weekly_reports']) {
+  it('authenticated cannot DELETE append-only EOD tables; gm_priorities allows GM deletes via RLS', async () => {
+    for (const table of ['daily_pulses', 'gm_priority_status_events', 'team_members', 'weekly_reports']) {
       const res = await db.query<{ can: boolean }>(
         `SELECT has_table_privilege('authenticated', format('public.%I', $1::text), 'DELETE') AS can`,
         [table],
       );
       expect(res.rows[0].can, table).toBe(false);
     }
+    const priorities = await db.query<{ can: boolean }>(
+      `SELECT has_table_privilege('authenticated', 'public.gm_priorities', 'DELETE') AS can`,
+    );
+    expect(priorities.rows[0].can).toBe(true);
   });
 
   it('the EOD reporting views are not readable by anon', async () => {

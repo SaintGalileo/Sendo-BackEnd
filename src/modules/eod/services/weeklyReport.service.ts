@@ -108,6 +108,25 @@ export async function getWeeklyReportForUser(
 }
 
 /**
+ * GM-only note on an existing weekly report. Does not create the report — it must already be logged.
+ */
+export async function setWeeklyGmNote(
+  client: SupabaseClient,
+  args: { userId: string; weekStart: string; gmNote: string | null },
+): Promise<WeeklyReport> {
+  const { data, error } = await client
+    .from('weekly_reports')
+    .update({ gm_note: args.gmNote })
+    .eq('user_id', args.userId)
+    .eq('week_start_date', args.weekStart)
+    .select(WEEKLY_COLUMNS)
+    .maybeSingle();
+  if (error) throw toEodError(error);
+  if (!data) throw new EodHttpError(404, 'No weekly report is logged for that week yet.');
+  return data as WeeklyReport;
+}
+
+/**
  * Inserts the first version, or updates with an optimistic-lock check on `version`. A stale
  * version (someone else saved first) returns 409 rather than overwriting their changes.
  */

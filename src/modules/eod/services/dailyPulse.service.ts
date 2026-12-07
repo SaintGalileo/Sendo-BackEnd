@@ -191,3 +191,23 @@ export async function withPulseAuditName(
   const [enriched] = await withPulseAuditNames(client, [pulse]);
   return enriched ?? pulse;
 }
+
+/**
+ * GM-only note on an existing pulse. Does not create a pulse — the report must already be logged.
+ * The database trigger preserves gm_note for the GM and blocks roster members from changing it.
+ */
+export async function setPulseGmNote(
+  client: SupabaseClient,
+  args: { userId: string; reportDate: string; gmNote: string | null },
+): Promise<DailyPulse> {
+  const { data, error } = await client
+    .from('daily_pulses')
+    .update({ gm_note: args.gmNote })
+    .eq('user_id', args.userId)
+    .eq('report_date', args.reportDate)
+    .select(PULSE_COLUMNS)
+    .maybeSingle();
+  if (error) throw toEodError(error);
+  if (!data) throw new EodHttpError(404, 'No daily pulse is logged for that day yet.');
+  return data as DailyPulse;
+}

@@ -221,3 +221,10 @@ export async function listPriorityEvents(client: SupabaseClient, priorityId: str
   if (error) throw toEodError(error);
   return (data ?? []) as PriorityEvent[];
 }
+
+/** GM-only. Status-event audit rows for this target cascade away with it. */
+export async function deletePriority(client: SupabaseClient, id: string): Promise<void> {
+  const { data, error } = await client.from('gm_priorities').delete().eq('id', id).select('id').maybeSingle();
+  if (error) throw toEodError(error);
+  if (!data) throw new EodHttpError(404, 'Priority not found.');
+}
