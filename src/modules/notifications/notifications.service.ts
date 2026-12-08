@@ -88,10 +88,15 @@ export class NotificationsService {
                 },
                 data: stringifiedData,
                 apns: {
+                    headers: {
+                        'apns-push-type': 'alert',
+                        'apns-priority': '10',
+                    },
                     payload: {
                         aps: {
                             sound: 'default',
-                            'content-available': 1,
+                            badge: 1,
+                            contentAvailable: true,
                         },
                     },
                 },
@@ -198,6 +203,19 @@ export class NotificationsService {
                     body,
                 },
                 data: fcmData,
+                apns: {
+                    headers: {
+                        'apns-push-type': 'alert',
+                        'apns-priority': '10',
+                    },
+                    payload: {
+                        aps: {
+                            sound: 'default',
+                            badge: 1,
+                            contentAvailable: true,
+                        },
+                    },
+                },
                 token: pushToken,
             };
 

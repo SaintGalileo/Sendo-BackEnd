@@ -54,4 +54,22 @@ export class NotificationsController {
             return sendResponse(res, 500, false, error.message);
         }
     }
+
+    async sendTestPush(req: AuthRequest, res: Response) {
+        try {
+            const title = req.body?.title || 'Sendo Test Notification';
+            const body = req.body?.body || 'Push notifications are working!';
+            const result = await notificationsService.sendPushNotification(req.user.id, title, body, {
+                type: 'test_push',
+            });
+
+            if (!result) {
+                return sendResponse(res, 400, false, 'Push send failed or no FCM token saved for this user. Check server logs.');
+            }
+
+            return sendResponse(res, 200, true, 'Test push sent', { messageId: result });
+        } catch (error: any) {
+            return sendResponse(res, 500, false, error.message);
+        }
+    }
 }

@@ -11,5 +11,6 @@ router.get('/', notificationsController.getNotifications);
 router.post('/read', notificationsController.readNotifications);
 router.post('/device-token', notificationsController.registerDeviceToken);
 router.post('/fcm-token', notificationsController.updateFcmToken);
+router.post('/test-push', notificationsController.sendTestPush);
 
 export default router;
