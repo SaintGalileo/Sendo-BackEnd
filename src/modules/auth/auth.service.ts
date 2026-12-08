@@ -328,10 +328,17 @@ export class AuthService {
         }
     }
 
-    private generateAuthToken(userData: any, merchants: any[] = []) {
+    private generateAuthToken(userData: any, merchants: any[] = [], isCourier = false) {
         const roles = ['consumer'];
         if (merchants.length > 0) roles.push('merchant');
-        const primaryRole = roles.includes('merchant') ? 'merchant' : (userData.role || 'consumer');
+        if (isCourier || userData?.role === 'courier') roles.push('courier');
+        if (userData?.role && !roles.includes(userData.role)) roles.push(userData.role);
+        const primaryRole =
+            isCourier || userData?.role === 'courier'
+                ? 'courier'
+                : roles.includes('merchant')
+                  ? 'merchant'
+                  : userData.role || 'consumer';
         return jwt.sign(
             {
                 id: userData.id,
@@ -531,7 +538,7 @@ export class AuthService {
             return { success: false, message: `Failed to save courier profile: ${courierError.message}` };
         }
 
-        return { success: true, message: 'Courier registration successful', data: userData, token: this.generateAuthToken(userData) };
+        return { success: true, message: 'Courier registration successful', data: userData, token: this.generateAuthToken(userData, [], true) };
     }
 
     async registerMerchant(
