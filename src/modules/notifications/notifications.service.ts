@@ -71,13 +71,30 @@ export class NotificationsService {
                 return null;
             }
 
-            // 2. Prepare message
+            // 2. Prepare message (FCM requires all data values to be strings)
+            const stringifiedData: Record<string, string> = {};
+            if (data && typeof data === 'object') {
+                for (const [k, v] of Object.entries(data)) {
+                    if (v !== undefined && v !== null) {
+                        stringifiedData[k] = typeof v === 'string' ? v : JSON.stringify(v);
+                    }
+                }
+            }
+
             const message = {
                 notification: {
                     title,
                     body,
                 },
-                data: data || {},
+                data: stringifiedData,
+                apns: {
+                    payload: {
+                        aps: {
+                            sound: 'default',
+                            'content-available': 1,
+                        },
+                    },
+                },
                 token: user.fcm_token,
             };
 
