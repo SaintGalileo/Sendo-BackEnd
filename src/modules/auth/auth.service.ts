@@ -423,32 +423,92 @@ export class AuthService {
         const decoded = this.verifyRegistrationToken(registrationToken);
         if (!decoded) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
 
-        // 1. Get or Create User
-        const { data: existingUser } = await supabase
+        const cleanEmail =
+            typeof email === 'string' && email.trim().length > 0 ? email.trim().toLowerCase() : null;
+        const normalizedVehicle =
+            String(vehicleType || '').trim().toLowerCase() === 'bicycle' ? 'bicycle' : 'bike';
+
+        // 1. Get or Create User (check all phone variants first)
+        const phoneVariants = getPhoneVariants(decoded.phone);
+        const { data: existingByPhone } = await supabase
             .from('users')
             .select('*')
-            .eq('phone', decoded.phone)
+            .in('phone', phoneVariants.length > 0 ? phoneVariants : [decoded.phone])
+            .limit(1)
             .maybeSingle();
+
+        let existingUser = existingByPhone;
+
+        if (!existingUser && cleanEmail) {
+            const { data: existingByEmail } = await supabase
+                .from('users')
+                .select('*')
+                .eq('email', cleanEmail)
+                .limit(1)
+                .maybeSingle();
+
+            if (existingByEmail) {
+                return {
+                    success: false,
+                    message:
+                        'This email is already linked to another Sendo account. Please use a different email or leave it blank.',
+                };
+            }
+        }
 
         let userData;
         if (existingUser) {
+            let emailToSave: string | null | undefined = undefined;
+            if (cleanEmail && cleanEmail !== existingUser.email) {
+                const { data: emailOwner } = await supabase
+                    .from('users')
+                    .select('id')
+                    .eq('email', cleanEmail)
+                    .neq('id', existingUser.id)
+                    .limit(1)
+                    .maybeSingle();
+
+                if (emailOwner) {
+                    return {
+                        success: false,
+                        message:
+                            'This email is already linked to another Sendo account. Please use a different email.',
+                    };
+                }
+                emailToSave = cleanEmail;
+            }
+
+            const updateUserPayload: Record<string, any> = {
+                first_name: firstName,
+                last_name: lastName,
+                role: existingUser.role === 'consumer' ? 'courier' : existingUser.role,
+            };
+            if (emailToSave !== undefined) {
+                updateUserPayload.email = emailToSave;
+            }
+
             const { data, error } = await supabase
                 .from('users')
-                .update({ 
-                    first_name: firstName, 
-                    last_name: lastName, 
-                    email,
-                    role: existingUser.role === 'consumer' ? 'courier' : existingUser.role 
-                })
+                .update(updateUserPayload)
                 .eq('id', existingUser.id)
                 .select()
                 .single();
             if (error) return { success: false, message: `Failed to update user profile: ${error.message}` };
             userData = data;
         } else {
+            const insertPayload: Record<string, any> = {
+                phone: decoded.phone,
+                first_name: firstName,
+                last_name: lastName,
+                role: 'courier',
+            };
+            if (cleanEmail) {
+                insertPayload.email = cleanEmail;
+            }
+
             const { data, error } = await supabase
                 .from('users')
-                .insert([{ phone: decoded.phone, first_name: firstName, last_name: lastName, email, role: 'courier' }])
+                .insert([insertPayload])
                 .select()
                 .single();
             if (error) return { success: false, message: `Failed to create user profile: ${error.message}` };
@@ -460,8 +520,8 @@ export class AuthService {
             .from('couriers')
             .upsert({ 
                 user_id: userData.id, 
-                vehicle_type: vehicleType,
-                plate_number: plateNumber,
+                vehicle_type: normalizedVehicle,
+                plate_number: plateNumber || 'N/A',
                 date_of_birth: dob,
                 name: courierName || `${firstName} ${lastName}`
             }, { onConflict: 'user_id' });
