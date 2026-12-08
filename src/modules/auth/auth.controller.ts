@@ -15,7 +15,8 @@ export class AuthController {
         }
 
         const result = await authService.sendOTP(phone);
-        return res.status(result.success ? 200 : 500).json(result);
+        const statusCode = result.statusCode ?? (result.success ? 200 : 500);
+        return res.status(statusCode).json(result);
     }
 
     async verifyOTP(req: Request, res: Response) {

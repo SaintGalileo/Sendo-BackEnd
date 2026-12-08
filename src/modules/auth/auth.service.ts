@@ -42,9 +42,66 @@ function getPhoneVariants(rawPhone: string): string[] {
     return Array.from(variants);
 }
 
+const OTP_RATE_LIMIT_MAX = 5;
+const OTP_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000; // 1 hour
+const otpRequestLog = new Map<string, number[]>();
+
+function getCanonicalPhoneKey(phone: string): string {
+    const digits = String(phone || '').replace(/\D/g, '');
+    return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
 export class AuthService {
     private readonly allowedMerchantTypes = COMMERCIAL_MERCHANT_TYPES;
-    async sendOTP(phone: string): Promise<{ success: boolean; message: string }> {
+
+    private async checkAndRecordOtpRateLimit(phone: string): Promise<{ allowed: boolean; message?: string }> {
+        const now = Date.now();
+        const windowStart = now - OTP_RATE_LIMIT_WINDOW_MS;
+        const windowStartIso = new Date(windowStart).toISOString();
+        const canonicalKey = getCanonicalPhoneKey(phone);
+        const variants = getPhoneVariants(phone);
+
+        // 1. In-memory sliding window check
+        const recentLocal = (otpRequestLog.get(canonicalKey) || []).filter((ts) => ts >= windowStart);
+        otpRequestLog.set(canonicalKey, recentLocal);
+
+        // 2. Persistent DB check across restarts / all apps
+        let dbCount = 0;
+        try {
+            const { count, error } = await supabase
+                .from('otps')
+                .select('id', { count: 'exact', head: true })
+                .in('phone', variants.length > 0 ? variants : [phone])
+                .gte('created_at', windowStartIso);
+            if (!error && typeof count === 'number') {
+                dbCount = count;
+            }
+        } catch {
+            // Fall back to in-memory count if created_at column is unavailable
+        }
+
+        const effectiveCount = Math.max(dbCount, recentLocal.length);
+        if (effectiveCount >= OTP_RATE_LIMIT_MAX) {
+            return {
+                allowed: false,
+                message: 'Too many OTP requests for this number. You can request up to 5 codes per hour. Please try again later.',
+            };
+        }
+
+        recentLocal.push(now);
+        otpRequestLog.set(canonicalKey, recentLocal);
+        return { allowed: true };
+    }
+
+    async sendOTP(phone: string): Promise<{ success: boolean; statusCode?: number; message: string }> {
+        const rateCheck = await this.checkAndRecordOtpRateLimit(phone);
+        if (!rateCheck.allowed) {
+            return {
+                success: false,
+                statusCode: 429,
+                message: rateCheck.message || 'Too many OTP requests. Please try again later.',
+            };
+        }
         // Generate a 6-digit random OTP
         const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
         const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
