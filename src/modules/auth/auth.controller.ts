@@ -101,7 +101,9 @@ export class AuthController {
             service_areas
         } = req.body || {};
 
-        if (!registrationToken || !firstName || !lastName || !storeName || (!merchantType && (!categories || !Array.isArray(categories) || categories.length === 0))) {
+        const isAdditionalStore = Boolean(req.body?.addStore || req.body?.allowAdditionalStore);
+
+        if (!registrationToken || (!isAdditionalStore && (!firstName || !lastName)) || !storeName || (!merchantType && (!categories || !Array.isArray(categories) || categories.length === 0))) {
             return res.status(400).json({ success: false, message: 'registrationToken, firstName, lastName, storeName, and merchantType (or categories array) are required' });
         }
 

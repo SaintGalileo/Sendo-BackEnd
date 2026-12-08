@@ -611,6 +611,9 @@ export class AuthService {
         const existingUser = (matchedUsers && matchedUsers[0]) || null;
 
         let userData;
+        let resolvedFirstName = (firstName && firstName.trim()) || '';
+        let resolvedLastName = (lastName && lastName.trim()) || '';
+
         if (existingUser) {
             const [{ data: byUser }, { data: byPhone }] = await Promise.all([
                 supabase.from('merchants').select('id, name').eq('user_id', existingUser.id),
@@ -636,23 +639,37 @@ export class AuthService {
                 }
             }
 
+            resolvedFirstName = resolvedFirstName || existingUser.first_name || '';
+            resolvedLastName = resolvedLastName || existingUser.last_name || '';
+
+            const userUpdates: Record<string, any> = {
+                role: existingUser.role === 'consumer' ? 'merchant' : existingUser.role,
+            };
+            if (resolvedFirstName && (!allowAdditionalStore || !existingUser.first_name)) {
+                userUpdates.first_name = resolvedFirstName;
+            }
+            if (resolvedLastName && (!allowAdditionalStore || !existingUser.last_name)) {
+                userUpdates.last_name = resolvedLastName;
+            }
+            if (email) {
+                userUpdates.email = email;
+            }
+
             const { data, error } = await supabase
                 .from('users')
-                .update({ 
-                    first_name: firstName, 
-                    last_name: lastName, 
-                    email,
-                    role: existingUser.role === 'consumer' ? 'merchant' : existingUser.role
-                })
+                .update(userUpdates)
                 .eq('id', existingUser.id)
                 .select()
                 .single();
             if (error) return { success: false, message: `Failed to update user profile: ${error.message}` };
             userData = data;
         } else {
+            if (!resolvedFirstName || !resolvedLastName) {
+                return { success: false, message: 'First name and last name are required to create your account.' };
+            }
             const { data, error } = await supabase
                 .from('users')
-                .insert([{ phone: decoded.phone, first_name: firstName, last_name: lastName, email, role: 'merchant' }])
+                .insert([{ phone: decoded.phone, first_name: resolvedFirstName, last_name: resolvedLastName, email, role: 'merchant' }])
                 .select()
                 .single();
             if (error) return { success: false, message: `Failed to create user profile: ${error.message}` };
@@ -687,8 +704,8 @@ export class AuthService {
             .insert([
                 {
                     user_id: userData.id,
-                    first_name: firstName,
-                    last_name: lastName,
+                    first_name: resolvedFirstName,
+                    last_name: resolvedLastName,
                     name: storeName,
                     type: primaryType,
                     categories: resolvedCategories,
