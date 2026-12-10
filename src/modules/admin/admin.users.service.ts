@@ -15,6 +15,7 @@ import {
     writeAuditLog,
 } from './admin.audit';
 import { bankChangeService } from './bankChange.service';
+import { isTestCourier } from './admin.testAccounts';
 
 interface ListFilters {
     search?: string;
@@ -347,6 +348,10 @@ export class AdminUsersService {
             date_of_birth: base.user?.date_of_birth ?? null,
             rejection_reason: base.rejection_reason || null,
             status_reason: base.status_reason || null,
+            is_test:
+                base.is_test === true ||
+                base.status_reason === 'test_account' ||
+                isTestCourier(id, base.name),
             order_count: orderCountRes.count || 0,
             delivered_count: deliveredRes.count || 0,
             wallet_balance: walletRes.data?.balance != null ? Number(walletRes.data.balance) : 0,
