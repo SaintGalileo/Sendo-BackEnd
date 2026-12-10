@@ -5,12 +5,13 @@
 CREATE TABLE IF NOT EXISTS public.eod_report_edit_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   kind text NOT NULL CHECK (kind IN ('daily_pulse', 'weekly_report')),
-  subject_user_id uuid NOT NULL REFERENCES auth.users (id),
+  -- public.users: admin JWTs use these ids (not always the same as auth.users).
+  subject_user_id uuid NOT NULL REFERENCES public.users (id),
   -- report_date for daily_pulse; week_start_date (Monday) for weekly_report.
   report_key date NOT NULL,
   action text NOT NULL CHECK (action IN ('create', 'update')),
   reason text NOT NULL,
-  actor_user_id uuid NOT NULL REFERENCES auth.users (id),
+  actor_user_id uuid NOT NULL REFERENCES public.users (id),
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT eod_report_edit_events_reason_len CHECK (char_length(reason) BETWEEN 1 AND 2000)
 );
