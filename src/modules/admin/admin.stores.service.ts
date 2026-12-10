@@ -23,6 +23,7 @@ import { MerchantOnboardingService } from '../merchant/merchant.service';
 import { WalletService } from '../payments/wallet.service';
 import { SeerBitService } from '../payments/seerbit.service';
 import { maskAccountNumber } from '../../common/utils/bankChange';
+import { isTestMerchant } from './admin.testAccounts';
 
 const merchantOnboarding = new MerchantOnboardingService();
 const walletService = new WalletService();
@@ -312,9 +313,17 @@ export class AdminStoresService {
         const { data, error, count } = await query;
         if (error) return { success: false, message: error.message, data: null };
 
+        const rows = (data || []).map((row: any) => ({
+            ...row,
+            is_test:
+                row.is_test === true ||
+                String(row.description || '').includes('[TEST ACCOUNT]') ||
+                isTestMerchant(row.id, row.name),
+        }));
+
         return {
             success: true,
-            data,
+            data: rows,
             pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) },
         };
     }

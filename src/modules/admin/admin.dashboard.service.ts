@@ -7,7 +7,15 @@ import {
     summarizeOrderCommissions,
     type CommissionSummary,
 } from './admin.commission.helpers';
-import { isTestFinanceOrder } from './admin.testAccounts';
+import {
+    excludeTestMerchants,
+    isTestCourier,
+    isTestFinanceOrder,
+    isTestMerchant,
+    TEST_COURIER_ID_LIST,
+    TEST_MERCHANT_ID_LIST,
+    postgrestInList,
+} from './admin.testAccounts';
 
 const STATUSES = [
     'pending',
@@ -37,6 +45,11 @@ function applyCreatedAtFrom(query: any, from?: string): any {
 
 function applyMerchantIds(query: any, merchantIds: string[] | null): any {
     return merchantIds ? query.in('merchant_id', merchantIds) : query;
+}
+
+/** Scope + always drop known sandbox merchants from dashboard order metrics. */
+function applyDashboardOrderScope(query: any, merchantIds: string[] | null): any {
+    return excludeTestMerchants(applyMerchantIds(query, merchantIds));
 }
 
 function orderAmount(row: {
@@ -206,7 +219,7 @@ export class AdminDashboardService {
             customerWalletsResult,
             platformLedgerResult,
         ] = await Promise.all([
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase.from('orders').select('*', { count: 'exact', head: true }),
                     from,
@@ -220,15 +233,26 @@ export class AdminDashboardService {
                       .from('merchants')
                       .select('*', { count: 'exact', head: true })
                       .in('id', merchantIds)
-                : supabase.from('merchants').select('*', { count: 'exact', head: true }),
-            supabase.from('couriers').select('*', { count: 'exact', head: true }),
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
+                : supabase
+                      .from('merchants')
+                      .select('*', { count: 'exact', head: true })
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST)),
+            supabase
+                .from('couriers')
+                .select('*', { count: 'exact', head: true })
+                .not('id', 'in', postgrestInList(TEST_COURIER_ID_LIST)),
             merchantIds
                 ? supabase
                       .from('products')
                       .select('*', { count: 'exact', head: true })
                       .in('merchant_id', merchantIds)
-                : supabase.from('products').select('*', { count: 'exact', head: true }),
-            applyMerchantIds(
+                      .not('merchant_id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
+                : supabase
+                      .from('products')
+                      .select('*', { count: 'exact', head: true })
+                      .not('merchant_id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST)),
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     // Canonical amount column is total_price; also pull commission fields.
                     supabase
@@ -241,7 +265,7 @@ export class AdminDashboardService {
                 ),
                 merchantIds,
             ),
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -258,7 +282,7 @@ export class AdminDashboardService {
             ),
             Promise.all(
                 STATUSES.map((s) =>
-                    applyMerchantIds(
+                    applyDashboardOrderScope(
                         applyCreatedAtFrom(
                             supabase
                                 .from('orders')
@@ -270,7 +294,7 @@ export class AdminDashboardService {
                     ),
                 ),
             ),
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -280,7 +304,7 @@ export class AdminDashboardService {
                 ),
                 merchantIds,
             ),
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -291,7 +315,7 @@ export class AdminDashboardService {
                 merchantIds,
             ),
             // One scan for top stores / couriers / customers
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -311,20 +335,23 @@ export class AdminDashboardService {
             ),
             // order_items has no product_name — join products
             (() => {
-                let q = supabase.from('order_items').select(`
+                let q = supabase
+                    .from('order_items')
+                    .select(`
                           product_id, quantity,
                           product:products(id, name, image_url),
                           orders!inner(merchant_id, created_at)
-                      `);
+                      `)
+                    .not('orders.merchant_id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST));
                 if (merchantIds) q = q.in('orders.merchant_id', merchantIds);
                 if (from) q = q.gte('orders.created_at', from);
                 return q.limit(1000);
             })(),
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
-                        .select('total_price, created_at')
+                        .select('total_price, created_at, merchant_id, courier_id')
                         .eq('status', 'delivered')
                         .order('created_at', { ascending: false })
                         .limit(500),
@@ -338,10 +365,15 @@ export class AdminDashboardService {
                       .from('merchants')
                       .select('id, name, logo_url, rating')
                       .in('id', merchantIds)
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
                       .limit(24)
-                : supabase.from('merchants').select('id, name, logo_url, rating').limit(24),
+                : supabase
+                      .from('merchants')
+                      .select('id, name, logo_url, rating')
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
+                      .limit(24),
             // Recent orders for per-order vendor/courier commission breakdown
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -381,11 +413,13 @@ export class AdminDashboardService {
         let revenueRows = revenueResult.data || [];
         if (revenueResult.error) {
             console.error('[dashboard] revenue:', revenueResult.error.message);
-            const fbWithFees = await applyMerchantIds(
+            const fbWithFees = await applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
-                        .select('total_price, subtotal, delivery_fee, courier_earning, courier_id')
+                        .select(
+                            'total_price, subtotal, delivery_fee, courier_earning, courier_id, merchant_id',
+                        )
                         .eq('status', 'delivered'),
                     from,
                 ),
@@ -670,7 +704,7 @@ export class AdminDashboardService {
                 logo_url?: string | null;
             }>(o.merchant);
             const mid = merchant?.id || o.merchant_id;
-            if (mid) {
+            if (mid && !isTestMerchant(mid, merchant?.name)) {
                 if (!storeOrderMap[mid]) {
                     storeOrderMap[mid] = {
                         id: mid,
@@ -687,7 +721,7 @@ export class AdminDashboardService {
 
             const courier = asObj<{ id?: string; name?: string }>(o.courier);
             const cid = courier?.id || o.courier_id;
-            if (cid) {
+            if (cid && !isTestCourier(cid, courier?.name)) {
                 if (!courierOrderMap[cid]) {
                     courierOrderMap[cid] = {
                         id: cid,
@@ -788,7 +822,7 @@ export class AdminDashboardService {
                 likes: Math.round(Number(m.rating || 0) * 10) / 10,
                 logo_url: (m.logo_url as string) || null,
             }))
-            .filter((m) => m.likes > 0)
+            .filter((m) => m.likes > 0 && !isTestMerchant(m.id, m.name))
             .sort((a, b) => b.likes - a.likes);
         const popularStores =
             ratedPopular.length > 0
@@ -810,6 +844,7 @@ export class AdminDashboardService {
                 (oi as any).orders,
             );
             if (from && orderJoin?.created_at && orderJoin.created_at < from) continue;
+            if (isTestMerchant(orderJoin?.merchant_id)) continue;
 
             const product = asObj<{ id?: string; name?: string; image_url?: string | null }>(
                 (oi as any).product,
@@ -860,6 +895,14 @@ export class AdminDashboardService {
 
         const dayMap: Record<string, number> = {};
         for (const row of salesRows) {
+            if (
+                isTestFinanceOrder({
+                    merchantId: (row as any).merchant_id,
+                    courierId: (row as any).courier_id,
+                })
+            ) {
+                continue;
+            }
             const day = lagosDateKey(row.created_at);
             if (!day) continue;
             dayMap[day] = (dayMap[day] || 0) + orderAmount(row);
