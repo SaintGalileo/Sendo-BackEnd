@@ -83,6 +83,59 @@ export class AdminDeliveryService {
         }
     }
 
+    async createVehicleCategory(input: Record<string, any>, audit: { actor: AuditActor; reason: string }) {
+        const reason = requireAuditReason(audit.reason);
+        if (!reason) return { success: false, message: 'A note is required (min 3 characters)' };
+
+        const name = String(input.name ?? '').trim();
+        if (!name) return { success: false, message: 'Name is required' };
+
+        const row: Record<string, unknown> = {
+            name,
+            description: input.description !== undefined ? String(input.description ?? '').trim() || null : null,
+            status: input.status !== undefined ? Boolean(input.status) : true,
+            base_fee: 0,
+            per_km_charge: 0,
+        };
+        for (const key of ['base_fee', 'per_km_charge'] as const) {
+            if (input[key] === undefined || input[key] === '') continue;
+            const n = Number(input[key]);
+            if (!Number.isFinite(n) || n < 0) return { success: false, message: `${key.replace(/_/g, ' ')} must be 0 or more` };
+            row[key] = n;
+        }
+
+        try {
+            const { data: existing } = await supabase
+                .from('vehicle_categories')
+                .select('id')
+                .ilike('name', name)
+                .maybeSingle();
+            if (existing) return { success: false, message: `Vehicle category "${name}" already exists` };
+
+            const { data, error } = await supabase
+                .from('vehicle_categories')
+                .insert([row])
+                .select()
+                .single();
+
+            if (error) return { success: false, message: error.message };
+
+            await locationService.refreshPricing(true);
+            await writeAuditLog({
+                action: 'create',
+                entityType: 'vehicle_category',
+                entityId: data?.id ?? null,
+                entityLabel: data?.name ?? name,
+                reason,
+                after: sanitizeForAudit(data),
+                actor: audit.actor,
+            });
+            return { success: true, message: 'Vehicle category created', data };
+        } catch (e: any) {
+            return { success: false, message: e.message || 'Failed to create vehicle category' };
+        }
+    }
+
     async updateVehicleCategory(id: string, updates: Record<string, any>, audit: { actor: AuditActor; reason: string }) {
         const reason = requireAuditReason(audit.reason);
         if (!reason) return { success: false, message: 'A note is required (min 3 characters)' };

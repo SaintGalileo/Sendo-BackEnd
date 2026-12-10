@@ -28,6 +28,16 @@ export class AdminDeliveryController {
         return res.status(result.success ? 200 : 500).json(result);
     }
 
+    async createVehicleCategory(req: Request, res: Response) {
+        const audit = requireCudAudit((req as AuthRequest).user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const result = await service.createVehicleCategory(req.body || {}, {
+            actor: audit.actor,
+            reason: audit.reason,
+        });
+        return res.status(result.success ? 201 : 400).json(result);
+    }
+
     async updateVehicleCategory(req: Request, res: Response) {
         const audit = requireCudAudit((req as AuthRequest).user, req.body);
         if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });

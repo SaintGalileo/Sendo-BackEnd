@@ -396,6 +396,7 @@ router.get('/delivery/configuration', deliveryCtrl.getDeliveryConfig);
 router.put('/delivery/configuration', deliveryCtrl.updateDeliveryConfig);
 router.get('/delivery/effective-pricing', deliveryCtrl.getEffectivePricing);
 router.get('/delivery/vehicle-categories', deliveryCtrl.getVehicleCategories);
+router.post('/delivery/vehicle-categories', deliveryCtrl.createVehicleCategory);
 router.put('/delivery/vehicle-categories/:id', deliveryCtrl.updateVehicleCategory);
 
 // ── Parcel ──
