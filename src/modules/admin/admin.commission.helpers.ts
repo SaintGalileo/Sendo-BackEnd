@@ -48,11 +48,13 @@ const num = (v: unknown): number => {
 };
 
 /**
- * Computes Sendo's per-order commission split between vendor markup and courier delivery margin.
+ * Computes Sendo's per-order take (customer-paid; not a fee charged to vendors or couriers).
  *
- * - Vendor commission: customer items `subtotal` minus `merchant_subtotal` (only when `merchant_subtotal > 0`).
- * - Courier commission: `platform_commission` when stamped at settlement, otherwise `delivery_fee - courier_payout`
- *   when a courier or courier payout is attached to the order.
+ * - Item markup (`vendorCommission`): customer items `subtotal` minus `merchant_subtotal`
+ *   (only when `merchant_subtotal > 0`). Vendors are paid `merchant_subtotal` in full.
+ * - Delivery margin (`courierCommission`): `platform_commission` when stamped at settlement,
+ *   otherwise `delivery_fee - courier_payout` when a courier/payout is attached.
+ *   Couriers are paid their share of the delivery fee; this is Sendo's remainder.
  */
 export function computeOrderCommission(
     order: OrderCommissionInput,

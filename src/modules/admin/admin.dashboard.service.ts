@@ -7,6 +7,7 @@ import {
     summarizeOrderCommissions,
     type CommissionSummary,
 } from './admin.commission.helpers';
+import { isTestFinanceOrder } from './admin.testAccounts';
 
 const STATUSES = [
     'pending',
@@ -95,6 +96,7 @@ export class AdminDashboardService {
             merchantBalances: 0,
             courierBalances: 0,
             customerWalletBalances: 0,
+            partyBalancesHeld: 0,
             totalOwedToParties: 0,
             pendingMerchantWithdrawals: 0,
             pendingCourierWithdrawals: 0,
@@ -232,7 +234,7 @@ export class AdminDashboardService {
                     supabase
                         .from('orders')
                         .select(
-                            'total_price, subtotal, merchant_subtotal, delivery_fee, courier_earning, platform_commission, courier_id',
+                            'total_price, subtotal, merchant_subtotal, delivery_fee, courier_earning, platform_commission, courier_id, merchant_id',
                         )
                         .eq('status', 'delivered'),
                     from,
@@ -361,14 +363,14 @@ export class AdminDashboardService {
             supabase
                 .from('orders')
                 .select(
-                    'total_price, subtotal, merchant_subtotal, delivery_fee, courier_earning, platform_commission, courier_id',
+                    'total_price, subtotal, merchant_subtotal, delivery_fee, courier_earning, platform_commission, courier_id, merchant_id',
                 )
                 .eq('status', 'delivered')
                 .limit(10000),
-            supabase.from('merchant_earnings').select('current_balance, total_earnings'),
-            supabase.from('courier_earnings').select('amount'),
-            supabase.from('withdrawal_requests').select('amount, status'),
-            supabase.from('courier_withdrawal_requests').select('amount, status'),
+            supabase.from('merchant_earnings').select('merchant_id, current_balance, total_earnings'),
+            supabase.from('courier_earnings').select('courier_id, amount'),
+            supabase.from('withdrawal_requests').select('merchant_id, amount, status'),
+            supabase.from('courier_withdrawal_requests').select('courier_id, amount, status'),
             supabase.from('wallets').select('balance'),
             supabase
                 .from('financial_ledger')
@@ -456,7 +458,14 @@ export class AdminDashboardService {
         );
 
         const calcCourierEarning = (fee: number) => locationService.calculateCourierEarning(fee);
-        const commissionSummary = summarizeOrderCommissions(revenueRows, calcCourierEarning);
+        const liveRevenueRows = (revenueRows as any[]).filter(
+            (o) =>
+                !isTestFinanceOrder({
+                    merchantId: o.merchant_id,
+                    courierId: o.courier_id,
+                }),
+        );
+        const commissionSummary = summarizeOrderCommissions(liveRevenueRows, calcCourierEarning);
 
         let commissionOrderRows: any[] = recentOrderCommissionsResult.data || [];
         if (recentOrderCommissionsResult.error) {
@@ -484,6 +493,10 @@ export class AdminDashboardService {
         const orderCommissions = commissionOrderRows.map((row: any) => {
             const m = asObj<{ id?: string; name?: string }>(row.merchant);
             const c = asObj<{ id?: string; name?: string }>(row.courier);
+            const merchantId = m?.id || row.merchant_id || null;
+            const courierId = c?.id || row.courier_id || null;
+            const merchantName = m?.name || 'Store';
+            const courierName = c?.name || null;
             const breakdown = computeOrderCommission(row, calcCourierEarning);
             const status = String(row.order_status || row.status || 'pending');
             return {
@@ -491,13 +504,19 @@ export class AdminDashboardService {
                 order_number: row.order_number ? String(row.order_number) : null,
                 status,
                 is_realized: status.toLowerCase() === 'delivered',
+                is_test: isTestFinanceOrder({
+                    merchantId,
+                    merchantName,
+                    courierId,
+                    courierName,
+                }),
                 payment_status: row.payment_status ? String(row.payment_status) : null,
                 payment_method: row.payment_method ? String(row.payment_method) : null,
                 created_at: String(row.created_at || ''),
-                merchant_id: m?.id || row.merchant_id || null,
-                merchant_name: m?.name || 'Store',
-                courier_id: c?.id || row.courier_id || null,
-                courier_name: c?.name || null,
+                merchant_id: merchantId,
+                merchant_name: merchantName,
+                courier_id: courierId,
+                courier_name: courierName,
                 total_amount: breakdown.totalAmount,
                 subtotal: breakdown.subtotal,
                 delivery_fee: breakdown.deliveryFee,
@@ -513,12 +532,21 @@ export class AdminDashboardService {
         if (allTimeDeliveredOrdersResult.error) {
             const fb = await supabase
                 .from('orders')
-                .select('total_price, subtotal, delivery_fee, courier_earning, courier_id')
+                .select(
+                    'total_price, subtotal, delivery_fee, courier_earning, courier_id, merchant_id',
+                )
                 .eq('status', 'delivered')
                 .limit(10000);
             if (!fb.error) allTimeOrders = fb.data || [];
         }
-        const allTimeSummary = summarizeOrderCommissions(allTimeOrders, calcCourierEarning);
+        const liveAllTimeOrders = allTimeOrders.filter(
+            (o) =>
+                !isTestFinanceOrder({
+                    merchantId: o.merchant_id,
+                    courierId: o.courier_id,
+                }),
+        );
+        const allTimeSummary = summarizeOrderCommissions(liveAllTimeOrders, calcCourierEarning);
 
         const round2 = (n: number) => Math.round(n * 100) / 100;
         const safeNum = (v: unknown) => {
@@ -540,28 +568,41 @@ export class AdminDashboardService {
                     .reduce((s, r) => s + safeNum(r.amount), 0),
             );
 
+        const liveMerchantEarnings = ((merchantEarningsResult.data || []) as any[]).filter(
+            (r) => !isTestFinanceOrder({ merchantId: r.merchant_id }),
+        );
+        const liveCourierEarnings = ((courierEarningsResult.data || []) as any[]).filter(
+            (r) => !isTestFinanceOrder({ courierId: r.courier_id }),
+        );
+        const liveStoreWithdrawals = ((storeWithdrawalsResult.data || []) as any[]).filter(
+            (r) => !isTestFinanceOrder({ merchantId: r.merchant_id }),
+        );
+        const liveCourierWithdrawals = ((courierWithdrawalsResult.data || []) as any[]).filter(
+            (r) => !isTestFinanceOrder({ courierId: r.courier_id }),
+        );
+
         const merchantBalances = merchantEarningsResult.error
             ? 0
-            : sumCol(merchantEarningsResult.data, 'current_balance');
+            : sumCol(liveMerchantEarnings, 'current_balance');
         const courierEarnedAll = courierEarningsResult.error
             ? 0
-            : sumCol(courierEarningsResult.data, 'amount');
+            : sumCol(liveCourierEarnings, 'amount');
         const paidOutCouriers = courierWithdrawalsResult.error
             ? 0
-            : approvedWithdraw(courierWithdrawalsResult.data);
+            : approvedWithdraw(liveCourierWithdrawals);
         const courierBalances = round2(Math.max(0, courierEarnedAll - paidOutCouriers));
         const customerWalletBalances = customerWalletsResult.error
             ? 0
             : sumCol(customerWalletsResult.data, 'balance');
         const pendingMerchantWithdrawals = storeWithdrawalsResult.error
             ? 0
-            : pendingWithdraw(storeWithdrawalsResult.data);
+            : pendingWithdraw(liveStoreWithdrawals);
         const pendingCourierWithdrawals = courierWithdrawalsResult.error
             ? 0
-            : pendingWithdraw(courierWithdrawalsResult.data);
+            : pendingWithdraw(liveCourierWithdrawals);
         const paidOutMerchants = storeWithdrawalsResult.error
             ? 0
-            : approvedWithdraw(storeWithdrawalsResult.data);
+            : approvedWithdraw(liveStoreWithdrawals);
 
         const ledgerRows = platformLedgerResult.error ? [] : platformLedgerResult.data || [];
         const ledgerCredits = round2(
@@ -575,7 +616,7 @@ export class AdminDashboardService {
                 .reduce((s: number, r: any) => s + safeNum(r.amount), 0),
         );
 
-        const totalOwedToParties = round2(merchantBalances + courierBalances + customerWalletBalances);
+        const partyBalancesHeld = round2(merchantBalances + courierBalances + customerWalletBalances);
         const walletBalance = round2(Math.max(0, allTimeSummary.totalCommission - ledgerDebits));
 
         const sendoWallet = {
@@ -592,12 +633,13 @@ export class AdminDashboardService {
             merchantBalances,
             courierBalances,
             customerWalletBalances,
-            totalOwedToParties,
+            partyBalancesHeld,
+            totalOwedToParties: partyBalancesHeld,
             pendingMerchantWithdrawals,
             pendingCourierWithdrawals,
             paidOutMerchants,
             paidOutCouriers,
-            totalPlatformCustody: round2(walletBalance + totalOwedToParties),
+            totalPlatformCustody: round2(walletBalance + partyBalancesHeld),
             period: commissionSummary,
         };
 
