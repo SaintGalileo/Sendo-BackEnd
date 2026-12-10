@@ -5,6 +5,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { toEodError } from '../eod.errors';
+import { ensureAuthUsersForEditAudit } from './authUserMirror.service';
 import { resolveUserDisplayNames } from './auditNames.service';
 
 export type ReportEditKind = 'daily_pulse' | 'weekly_report';
@@ -35,6 +36,9 @@ export async function logReportEdit(
     actorUserId: string;
   },
 ): Promise<ReportEditEvent> {
+  // eod_report_edit_events historically FKed to auth.users; admin JWTs use public.users ids.
+  await ensureAuthUsersForEditAudit([args.subjectUserId, args.actorUserId]);
+
   const { data, error } = await client
     .from('eod_report_edit_events')
     .insert({

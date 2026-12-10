@@ -27,6 +27,7 @@ import {
   weeklyDueAt,
 } from '../lagosTime';
 import type { ReportFilters } from '../eod.validation';
+import { ensureAuthUserId } from './authUserMirror.service';
 import { DailyPulse, PULSE_COLUMNS, withPulseAuditNames } from './dailyPulse.service';
 import { ordersCompletedForCity, WeeklyReport, withWeeklyAuditNames } from './weeklyReport.service';
 import { GmPriority, PRIORITY_COLUMNS } from './gmPriority.service';
@@ -217,6 +218,9 @@ export async function upsertRosterMember(
   userId: string,
   input: RosterInput,
 ): Promise<RosterMember> {
+  // Keep auth.users in sync so later GM edits of this person do not fail the audit FK.
+  await ensureAuthUserId(userId);
+
   const { data, error } = await client
     .from('team_members')
     .upsert({ user_id: userId, ...input }, { onConflict: 'user_id' })
