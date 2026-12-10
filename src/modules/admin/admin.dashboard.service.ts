@@ -428,9 +428,12 @@ export class AdminDashboardService {
             if (!fbWithFees.error) {
                 revenueRows = fbWithFees.data || [];
             } else {
-                const fb = await applyMerchantIds(
+                const fb = await applyDashboardOrderScope(
                     applyCreatedAtFrom(
-                        supabase.from('orders').select('total_amount').eq('status', 'delivered'),
+                        supabase
+                            .from('orders')
+                            .select('total_amount, merchant_id, courier_id')
+                            .eq('status', 'delivered'),
                         from,
                     ),
                     merchantIds,
@@ -442,7 +445,7 @@ export class AdminDashboardService {
         let rankedOrders: any[] = rankedOrdersResult.data || [];
         if (rankedOrdersResult.error) {
             console.error('[dashboard] ranked orders:', rankedOrdersResult.error.message);
-            const fb = await applyMerchantIds(
+            const fb = await applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -461,7 +464,8 @@ export class AdminDashboardService {
             console.error('[dashboard] order items:', orderItemsResult.error.message);
             let q = supabase
                 .from('order_items')
-                .select('product_id, quantity, orders!inner(merchant_id, created_at)');
+                .select('product_id, quantity, orders!inner(merchant_id, created_at)')
+                .not('orders.merchant_id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST));
             if (merchantIds) q = q.in('orders.merchant_id', merchantIds);
             if (from) q = q.gte('orders.created_at', from);
             const fb = await q.limit(1000);
@@ -480,16 +484,15 @@ export class AdminDashboardService {
                       .from('merchants')
                       .select('id, name, logo_url')
                       .in('id', merchantIds)
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
                       .limit(24)
-                : await supabase.from('merchants').select('id, name, logo_url').limit(24);
+                : await supabase
+                      .from('merchants')
+                      .select('id, name, logo_url')
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
+                      .limit(24);
             if (!fb.error) popularMerchants = fb.data || [];
         }
-
-        const totalRevenue = revenueRows.reduce(
-            (sum: number, o: { total_amount?: number | string; total_price?: number | string }) =>
-                sum + orderAmount(o),
-            0,
-        );
 
         const calcCourierEarning = (fee: number) => locationService.calculateCourierEarning(fee);
         const liveRevenueRows = (revenueRows as any[]).filter(
@@ -499,11 +502,16 @@ export class AdminDashboardService {
                     courierId: o.courier_id,
                 }),
         );
+        const totalRevenue = liveRevenueRows.reduce(
+            (sum: number, o: { total_amount?: number | string; total_price?: number | string }) =>
+                sum + orderAmount(o),
+            0,
+        );
         const commissionSummary = summarizeOrderCommissions(liveRevenueRows, calcCourierEarning);
 
         let commissionOrderRows: any[] = recentOrderCommissionsResult.data || [];
         if (recentOrderCommissionsResult.error) {
-            const fb = await applyMerchantIds(
+            const fb = await applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -878,11 +886,11 @@ export class AdminDashboardService {
 
         let salesRows = salesSeriesResult.data || [];
         if (salesSeriesResult.error) {
-            const fb = await applyMerchantIds(
+            const fb = await applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
-                        .select('total_amount, created_at')
+                        .select('total_price, total_amount, created_at, merchant_id, courier_id')
                         .eq('status', 'delivered')
                         .order('created_at', { ascending: false })
                         .limit(500),
