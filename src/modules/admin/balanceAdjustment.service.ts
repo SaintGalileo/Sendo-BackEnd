@@ -20,6 +20,7 @@ type AdjustmentRow = {
     reason: string;
     status: string;
     first_approved_by: string | null;
+    first_approved_at?: string | null;
     second_approved_by: string | null;
     rejection_reason: string | null;
     created_at: string;
@@ -27,6 +28,18 @@ type AdjustmentRow = {
 
 function fail(message: string, statusCode = 400) {
     return { success: false as const, message, statusCode };
+}
+
+async function approverNames(ids: string[]): Promise<Map<string, string>> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    const names = new Map<string, string>();
+    if (!unique.length) return names;
+    const { data } = await supabase.from('users').select('id, first_name, last_name, email').in('id', unique);
+    for (const row of data || []) {
+        const person = [row.first_name, row.last_name].filter(Boolean).join(' ').trim();
+        names.set(row.id, person || row.email || 'Admin');
+    }
+    return names;
 }
 
 async function partyLabel(partyType: PartyType, partyId: string): Promise<string> {
@@ -151,20 +164,38 @@ async function unclaim(id: string) {
 }
 
 export class BalanceAdjustmentService {
-    async listPending() {
-        const { data, error } = await supabase
-            .from('balance_adjustments')
-            .select('*')
-            .eq('status', 'pending')
-            .order('created_at', { ascending: false })
-            .limit(100);
+    async list(status = 'pending') {
+        const allowed = new Set(['pending', 'approved', 'rejected', 'all']);
+        const filter = allowed.has(status) ? status : 'pending';
+        let query = supabase.from('balance_adjustments').select('*').order('created_at', { ascending: false }).limit(200);
+        if (filter !== 'all') query = query.eq('status', filter);
+        const [{ data, error }, { data: pendingRows, error: pendingErr }] = await Promise.all([
+            query,
+            supabase.from('balance_adjustments').select('amount, direction').eq('status', 'pending'),
+        ]);
         if (error) return fail(error.message, 500);
+        if (pendingErr) return fail(pendingErr.message, 500);
         const rows = (data || []) as AdjustmentRow[];
+        const names = await approverNames(rows.map((row) => row.first_approved_by || ''));
         const named = await Promise.all(rows.map(async (row) => ({
             ...row,
             party_name: await partyLabel(row.party_type, row.party_id),
+            first_approver_name: row.first_approved_by ? names.get(row.first_approved_by) || 'Admin' : null,
         })));
-        return { success: true as const, data: named };
+        const pending = pendingRows || [];
+        const sum = (direction?: Direction) => round2(pending
+            .filter((row) => !direction || row.direction === direction)
+            .reduce((total, row) => total + Number(row.amount || 0), 0));
+        return {
+            success: true as const,
+            data: named,
+            summary: {
+                pendingCount: pending.length,
+                pendingAmount: sum(),
+                pendingDebits: sum('debit'),
+                pendingCredits: sum('credit'),
+            },
+        };
     }
 
     async create(
@@ -216,7 +247,7 @@ export class BalanceAdjustmentService {
             await supabase.from('balance_adjustments').delete().eq('id', data.id);
             return fail('The audit log could not be written, so the adjustment was not saved.');
         }
-        return { success: true as const, message: 'Adjustment submitted. A second approver must confirm it before the balance changes.', data };
+        return { success: true as const, message: 'Adjustment submitted. A second approver confirms it on Balance Adjustments before the balance changes.', data };
     }
 
     async approve(id: string, audit: { actor: AuditActor; reason: string }) {

@@ -1,5 +1,5 @@
 /**
- * EOD Pulse and GM reporting routes. Mounted at /eod behind authMiddleware and
+ * EOD Pulse and MD reporting routes. Mounted at /eod behind authMiddleware and
  * roleMiddleware(['admin', 'super_admin']) in src/routes/index.ts.
  *
  * Identity always comes from the verified session (req.user.id). Bodies and queries that try to
@@ -118,7 +118,7 @@ function paramOf(req: Request, name: string): string {
   return typeof value === 'string' ? value : '';
 }
 
-/** Peel the required GM audit reason off a body so pulse/weekly schemas stay unknown(false). */
+/** Peel the required MD audit reason off a body so pulse/weekly schemas stay unknown(false). */
 function takeGmEditReason(body: unknown): { ok: true; reason: string; rest: unknown } | { ok: false; errors: string[] } {
   const record =
     body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
@@ -219,7 +219,7 @@ eodRouter.get(
   }),
 );
 
-// Also available to GM/readers when editing someone else's pulse.
+// Also available to MD/readers when editing someone else's pulse.
 eodRouter.get(
   '/gm/pickers/merchants',
   handle(async (req, res) => {
@@ -442,7 +442,7 @@ eodRouter.patch(
   }),
 );
 
-// Scores only. The SQL function checks GM, reader, or active roster, and returns counts with no notes.
+// Scores only. The SQL function checks MD, reader, or active roster, and returns counts with no notes.
 eodRouter.get(
   '/leaderboard',
   handle(async (req, res) => {
@@ -455,7 +455,7 @@ eodRouter.get(
 );
 
 // ---------------------------------------------------------------------------------------------
-// Super-admin read access (GM, Engineer, CEO, CTO). Writes below add requireGm on top of this.
+// Super-admin read access (MD, Engineer, CEO, CTO). Writes below add requireGm on top of this.
 // ---------------------------------------------------------------------------------------------
 
 eodRouter.use('/gm', requireEodReader);
@@ -624,7 +624,7 @@ eodRouter.get(
     const stem = `sendo-eod-${table.dataset}-${parsed.value.from}-to-${parsed.value.to}`;
 
     // Audit line without personal data: who exported what, for which range and how many rows.
-    console.info('[eod] GM export', {
+    console.info('[eod] MD export', {
       userId: ctx.userId,
       dataset: table.dataset,
       format,
@@ -647,8 +647,8 @@ eodRouter.get(
   }),
 );
 // ---------------------------------------------------------------------------------------------
-// GM: view and correct any roster member's employee report (migration 0009). Reads need super-admin
-// access; writes need the GM. The database enforces both, and the floor and window rules are checked here too.
+// MD: view and correct any roster member's employee report (migration 0009). Reads need super-admin
+// access; writes need the MD. The database enforces both, and the floor and window rules are checked here too.
 // ---------------------------------------------------------------------------------------------
 
 eodRouter.get(

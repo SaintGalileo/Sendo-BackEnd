@@ -35,7 +35,7 @@ export interface DailyPulse {
   updated_by: string | null;
   created_at: string;
   updated_at: string;
-  /** Present when created_by is someone other than the employee (usually the GM). */
+  /** Present when created_by is someone other than the employee (usually the MD). */
   logged_by_name?: string | null;
   /** Resolved store names for merchant_signed_up_ids (never raw UUIDs in the UI). */
   merchant_signed_up_entities?: Array<{ id: string; name: string }>;
@@ -45,8 +45,8 @@ export interface DailyPulse {
 
 /**
  * Returns the reason a pulse date cannot be recorded, or null when it can.
- * A roster member records only today's pulse: once the day is over, only the GM can change it.
- * The GM may act on any date from the launch floor onwards, but never on a future date or a Sunday.
+ * A roster member records only today's pulse: once the day is over, only the MD can change it.
+ * The MD may act on any date from the launch floor onwards, but never on a future date or a Sunday.
  * The database enforces the same rules.
  */
 export function pulseDateProblem(reportDate: string, now: Date, options: { gm?: boolean } = {}): string | null {
@@ -54,7 +54,7 @@ export function pulseDateProblem(reportDate: string, now: Date, options: { gm?: 
   if (!isReportingDay(reportDate)) return 'Reporting day must be Monday to Saturday.';
   if (reportDate < EARLIEST_REPORT_DATE) return 'Reports can be recorded from 2 December 2026.';
   if (reportDate > today) return 'You cannot submit a pulse for a future date.';
-  if (!options.gm && reportDate < today) return 'This day is over. Only the GM can change it.';
+  if (!options.gm && reportDate < today) return 'This day is over. Only the MD can change it.';
   return null;
 }
 
@@ -64,7 +64,7 @@ export function assertReportingDateAllowed(reportDate: string, now: Date, option
   if (problem) throw new EodHttpError(422, problem);
 }
 
-/** One user's pulse for one date. The explicit user filter matters for the GM, who can read every row. */
+/** One user's pulse for one date. The explicit user filter matters for the MD, who can read every row. */
 export async function getPulseForUser(
   client: SupabaseClient,
   userId: string,
@@ -91,7 +91,7 @@ export async function listOwnPulses(client: SupabaseClient, from: string, to: st
   return (data ?? []) as DailyPulse[];
 }
 
-/** GM / reader: pulses for one user in a date range (RLS still applies). */
+/** MD / reader: pulses for one user in a date range (RLS still applies). */
 export async function listPulsesForUser(
   client: SupabaseClient,
   userId: string,
@@ -117,14 +117,14 @@ export interface CityAdminPulseValues {
   merchant_signed_up_ids: string[];
   courier_recruited_ids: string[];
   issues_faced: string;
-  /** GM-only; ignored for roster self-saves by the database trigger. */
+  /** MD-only; ignored for roster self-saves by the database trigger. */
   gm_note?: string | null;
 }
 
 export interface EngineerPulseValues {
   worked_on: string;
   challenges: string;
-  /** GM-only; ignored for roster self-saves by the database trigger. */
+  /** MD-only; ignored for roster self-saves by the database trigger. */
   gm_note?: string | null;
 }
 
@@ -193,8 +193,8 @@ export async function withPulseAuditName(
 }
 
 /**
- * GM-only note on an existing pulse. Does not create a pulse — the report must already be logged.
- * The database trigger preserves gm_note for the GM and blocks roster members from changing it.
+ * MD-only note on an existing pulse. Does not create a pulse — the report must already be logged.
+ * The database trigger preserves gm_note for the MD and blocks roster members from changing it.
  */
 export async function setPulseGmNote(
   client: SupabaseClient,

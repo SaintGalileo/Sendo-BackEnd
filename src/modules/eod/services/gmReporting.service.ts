@@ -1,6 +1,6 @@
 /**
- * GM reporting: overview, GM Home and person history. Runs with the GM's user-scoped client, so
- * RLS already allows all rows. The route also requires GM, and the database re-checks is_gm().
+ * MD reporting: overview, MD Home and person history. Runs with the MD's user-scoped client, so
+ * RLS already allows all rows. The route also requires MD, and the database re-checks is_gm().
  *
  * Every figure carries a source label so the UI can show what is submitted, what is calculated,
  * what is missing and what is unavailable. Missing data is never converted into zero.
@@ -91,7 +91,7 @@ export interface PersonSummary {
     report: WeeklyReport | null;
     /** Delivered orders in this admin's city that week (City Admins only). Null when unavailable. */
     ordersCompleted: number | null;
-    /** Published GM targets assigned to this person for the week. */
+    /** Published MD targets assigned to this person for the week. */
     targets: { total: number; done: number };
   }>;
 }
@@ -218,7 +218,7 @@ export async function upsertRosterMember(
   userId: string,
   input: RosterInput,
 ): Promise<RosterMember> {
-  // Keep auth.users in sync so later GM edits of this person do not fail the audit FK.
+  // Keep auth.users in sync so later MD edits of this person do not fail the audit FK.
   await ensureAuthUserId(userId);
 
   const { data, error } = await client
@@ -348,7 +348,7 @@ function flagsFor(member: RosterMember, pulses: DailyPulse[], weeklies: WeeklyRe
 
 /**
  * Same merchant/courier claimed by two or more City Admins on the same reporting day.
- * Both claims stay on the pulses; this only flags the overlap for the GM.
+ * Both claims stay on the pulses; this only flags the overlap for the MD.
  */
 function duplicateClaimFlags(
   pulses: DailyPulse[],
@@ -613,7 +613,7 @@ export async function buildGmOverview(
   };
 }
 
-/** GM Home: everything since launch at a glance, plus every open priority (not only the current week). */
+/** MD Home: everything since launch at a glance, plus every open priority (not only the current week). */
 export async function buildGmHome(client: SupabaseClient, now: Date) {
   const window = sinceLaunchWindow(now);
   const overview = await buildGmOverview(

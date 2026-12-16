@@ -51,7 +51,7 @@ export interface WeeklyReport {
   updated_by?: string | null;
   created_at: string;
   updated_at: string;
-  /** Present when created_by is someone other than the employee (usually the GM). */
+  /** Present when created_by is someone other than the employee (usually the MD). */
   logged_by_name?: string | null;
 }
 
@@ -70,7 +70,7 @@ function stripUnsetWeeklyFields(fields: Record<string, unknown>): Record<string,
 
 /**
  * Returns the reason a week cannot be recorded, or null when it can. A roster member records only the
- * current week: once the week is over, only the GM can change it. The launch floor and the future-week
+ * current week: once the week is over, only the MD can change it. The launch floor and the future-week
  * rule apply to everyone. The database enforces the same rules.
  */
 export function weekProblem(weekStart: string, now: Date, options: { gm?: boolean } = {}): string | null {
@@ -78,12 +78,12 @@ export function weekProblem(weekStart: string, now: Date, options: { gm?: boolea
   if (sundayOf(weekStart) < EARLIEST_REPORT_DATE) return 'Reports can be recorded from 2 December 2026.';
   const currentMonday = mondayOf(lagosDateOf(now));
   if (weekStart > currentMonday) return 'You cannot submit a report for a future week.';
-  if (!options.gm && weekStart < currentMonday) return 'This week is over. Only the GM can change it.';
+  if (!options.gm && weekStart < currentMonday) return 'This week is over. Only the MD can change it.';
   return null;
 }
 
 /**
- * Throws when a week cannot be recorded. The GM may act on any week from the launch floor onwards,
+ * Throws when a week cannot be recorded. The MD may act on any week from the launch floor onwards,
  * but never on a future week. The database enforces the same rules.
  */
 export function assertWeekAllowed(weekStart: string, now: Date, options: { gm?: boolean } = {}): void {
@@ -91,7 +91,7 @@ export function assertWeekAllowed(weekStart: string, now: Date, options: { gm?: 
   if (problem) throw new EodHttpError(422, problem);
 }
 
-/** One user's report for one week. The explicit user filter matters for the GM, who can read every row. */
+/** One user's report for one week. The explicit user filter matters for the MD, who can read every row. */
 export async function getWeeklyReportForUser(
   client: SupabaseClient,
   userId: string,
@@ -108,7 +108,7 @@ export async function getWeeklyReportForUser(
 }
 
 /**
- * GM-only note on an existing weekly report. Does not create the report — it must already be logged.
+ * MD-only note on an existing weekly report. Does not create the report — it must already be logged.
  */
 export async function setWeeklyGmNote(
   client: SupabaseClient,
@@ -204,7 +204,7 @@ export async function saveOwnWeeklyReport(
   return data as WeeklyReport;
 }
 
-/** Calls the narrow SECURITY DEFINER helper; it checks the caller's city or GM status itself. */
+/** Calls the narrow SECURITY DEFINER helper; it checks the caller's city or MD status itself. */
 export async function ordersCompletedForCity(
   client: SupabaseClient,
   city: string,
@@ -248,7 +248,7 @@ export interface WeeklyView {
   } | null;
   ordersCompleted: number | null;
   dailyEntries: DailyPulse[];
-  /** Targets the GM assigned and published to this person for this week. */
+  /** Targets the MD assigned and published to this person for this week. */
   targets: GmPriority[];
 }
 
@@ -299,7 +299,7 @@ export async function buildOwnWeeklyView(
         ? 'Submitted. You can still edit this report until the week closes.'
         : isCurrentWeek
           ? 'Review your week on Sunday. Daily totals are filled in automatically.'
-          : 'This week is closed. Only the GM can change it.',
+          : 'This week is closed. Only the MD can change it.',
     },
     report: report ? (await withWeeklyAuditNames(client, [report]))[0] ?? report : null,
     coverage: {

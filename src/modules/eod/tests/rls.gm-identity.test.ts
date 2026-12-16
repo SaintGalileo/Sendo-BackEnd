@@ -1,5 +1,5 @@
 /**
- * GM identity: only the Emperor's account is GM, even though other accounts are super admins.
+ * MD identity: only the Emperor's account is MD, even though other accounts are super admins.
  * Covers public.is_gm() and the policies and functions that depend on it.
  */
 import type { PGlite } from '@electric-sql/pglite';
@@ -12,7 +12,7 @@ async function isGm(db: PGlite): Promise<boolean> {
   return res.rows[0].ok === true;
 }
 
-describe('is_gm(): the Emperor is GM and nobody else is, even if they are super admins', () => {
+describe('is_gm(): the Emperor is MD and nobody else is, even if they are super admins', () => {
   let db: PGlite;
 
   beforeAll(async () => {
@@ -23,17 +23,17 @@ describe('is_gm(): the Emperor is GM and nobody else is, even if they are super 
     await db.close();
   });
 
-  it('the Emperor (enwonontuk20@gmail.com, super admin) is GM', async () => {
+  it('the Emperor (enwonontuk20@gmail.com, super admin) is MD', async () => {
     await asUser(db, 'gm');
     expect(await isGm(db)).toBe(true);
   });
 
-  it('the Engineer is a super admin but is not GM', async () => {
+  it('the Engineer is a super admin but is not MD', async () => {
     await asUser(db, 'engineer');
     expect(await isGm(db)).toBe(false);
   });
 
-  it('a super admin can read EOD data but cannot create GM priorities (writes stay with the GM)', async () => {
+  it('a super admin can read EOD data but cannot create MD priorities (writes stay with the MD)', async () => {
     await asUser(db, 'engineer');
     await expect(
       db.query(
@@ -41,7 +41,7 @@ describe('is_gm(): the Emperor is GM and nobody else is, even if they are super 
          VALUES ($1, 'Self-issued', date_trunc('week', now())::date, now() + interval '1 day')`,
         [USERS.engineer],
       ),
-    ).rejects.toThrow(/Only the GM can create priorities|row-level security/);
+    ).rejects.toThrow(/Only the MD can create priorities|row-level security/);
 
     // Full read access for every super admin (see rls.super-admin-read.test.ts).
     const res = await db.query<{ n: number }>(`SELECT public.eod_orders_completed('Uyo', current_date, current_date) AS n`);
@@ -57,7 +57,7 @@ describe('is_gm(): the Emperor is GM and nobody else is, even if they are super 
     await db.exec(`UPDATE public.users SET email = 'enwonontuk20@gmail.com' WHERE id = '${USERS.gm}'`);
   });
 
-  it('a super admin on a different email is not GM even with the Emperor-like name', async () => {
+  it('a super admin on a different email is not MD even with the Emperor-like name', async () => {
     await asOwner(db);
     await db.exec(`UPDATE public.users SET is_super_admin = true, first_name = 'Emperor' WHERE id = '${USERS.outsider}'`);
     await asUser(db, 'outsider');
@@ -67,7 +67,7 @@ describe('is_gm(): the Emperor is GM and nobody else is, even if they are super 
   });
 });
 
-describe('is_gm(): GM follows the email, not the account', () => {
+describe('is_gm(): MD follows the email, not the account', () => {
   let db: PGlite;
 
   beforeAll(async () => {
@@ -78,7 +78,7 @@ describe('is_gm(): GM follows the email, not the account', () => {
     await db.close();
   });
 
-  it('when the Emperor email changes, the old account loses GM', async () => {
+  it('when the Emperor email changes, the old account loses MD', async () => {
     await asOwner(db);
     await db.exec(`UPDATE public.users SET email = 'someone-else@example.test' WHERE id = '${USERS.gm}'`);
     await asUser(db, 'gm');

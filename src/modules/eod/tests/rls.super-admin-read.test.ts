@@ -1,6 +1,6 @@
 /**
  * Full read access for every super admin, and nothing more.
- * Super admins: the GM (Emperor), the Engineer, the CEO and the CTO. The CEO here is a super admin
+ * Super admins: the MD (Emperor), the Engineer, the CEO and the CTO. The CEO here is a super admin
  * with no roster entry, which is the hardest case: read everything, write nothing.
  */
 import type { PGlite } from '@electric-sql/pglite';
@@ -71,7 +71,7 @@ describe('super admin read access (EOD)', () => {
     expect(res.rows.map((r) => r.user_id)).toEqual([USERS.uyo]);
   });
 
-  it('the CEO reads the roster and GM priorities', async () => {
+  it('the CEO reads the roster and MD priorities', async () => {
     await asUser(db, 'ceo');
     const team = await db.query(`SELECT user_id FROM public.team_members`);
     expect(team.rows.length).toBeGreaterThanOrEqual(3);
@@ -116,7 +116,7 @@ describe('super admin read access (EOD)', () => {
          VALUES ((SELECT id FROM public.team_members WHERE user_id = $1), 'CEO-issued', $2, now() + interval '1 day')`,
         [USERS.uyo, WEEK],
       ),
-    ).rejects.toThrow(/Only the GM can create priorities|row-level security/);
+    ).rejects.toThrow(/Only the MD can create priorities|row-level security/);
 
     await asOwner(db);
     const check = await db.query<{ issues_faced: string }>(

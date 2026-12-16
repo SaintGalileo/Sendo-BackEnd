@@ -74,7 +74,7 @@ describe('EOD migrations: table catalogue', () => {
     expect(publicGrants.rows[0].n).toBe(0);
   });
 
-  it('authenticated cannot DELETE append-only EOD tables; gm_priorities allows GM deletes via RLS', async () => {
+  it('authenticated cannot DELETE append-only EOD tables; gm_priorities allows MD deletes via RLS', async () => {
     for (const table of ['daily_pulses', 'gm_priority_status_events', 'team_members', 'weekly_reports']) {
       const res = await db.query<{ can: boolean }>(
         `SELECT has_table_privilege('authenticated', format('public.%I', $1::text), 'DELETE') AS can`,

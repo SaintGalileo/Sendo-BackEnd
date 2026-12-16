@@ -1,4 +1,4 @@
-/** Shared constants for the EOD Pulse and GM reporting module. Keep in step with the migrations. */
+/** Shared constants for the EOD Pulse and MD reporting module. Keep in step with the migrations. */
 
 export const LAGOS_TIMEZONE = 'Africa/Lagos';
 export const LAGOS_LABEL = 'West African Time (WAT, UTC+1)';
@@ -36,7 +36,7 @@ export const MAX_DAILY_ISSUES_TEXT = 2000;
 
 /**
  * A roster member may record only today's pulse, and only the current week's report: once the day or
- * week is over, only the GM can change it. The GM can log any day or week since launch, however late.
+ * week is over, only the MD can change it. The MD can log any day or week since launch, however late.
  */
 
 export const MAX_COUNT = 100000;

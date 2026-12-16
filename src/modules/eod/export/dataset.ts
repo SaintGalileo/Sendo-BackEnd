@@ -1,5 +1,5 @@
 /**
- * Export tables built from the same overview the GM sees, so CSV and PDF match the screen.
+ * Export tables built from the same overview the MD sees, so CSV and PDF match the screen.
  * Daily rows include every expected reporting day, marked submitted, missing, due or upcoming.
  * Weekly rows include the per-person roll-up from daily rows plus the weekly-only fields.
  */
@@ -178,7 +178,7 @@ function engineerWeeklyTable(overview: GmOverview): ExportTable {
     'Task status',
     'Targets and priorities for next week',
     'Sunday extras',
-    'GM targets done',
+    'MD targets done',
     'Weekly report version',
     'Submitted at (UTC)',
   ];
@@ -235,7 +235,7 @@ function cityAdminWeeklyTable(overview: GmOverview): ExportTable {
     'What slowed me down',
     'Targets and priorities for next week',
     'Sunday extras',
-    'GM targets done',
+    'MD targets done',
     'Weekly report version',
     'Submitted at (UTC)',
   ];
@@ -305,7 +305,7 @@ function combinedWeeklyTable(overview: GmOverview): ExportTable {
     'Task status',
     'Targets and priorities for next week',
     'Sunday extras',
-    'GM targets done',
+    'MD targets done',
     'Weekly report version',
     'Submitted at (UTC)',
   ];

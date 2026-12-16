@@ -285,12 +285,12 @@ export const leaderboardQuerySchema = Joi.object({
   period: Joi.string().valid('week', 'month', 'quarter', 'year', 'all').default('week'),
 }).unknown(false);
 
-/** GM-only: actionable private note on an existing pulse or weekly report. */
+/** MD-only: actionable private note on an existing pulse or weekly report. */
 export const gmNoteSchema = Joi.object({
   gm_note: optionalText(2000).required(),
 }).unknown(false);
 
-/** GM-only: why this pulse/weekly is being backfilled or edited (audit trail). */
+/** MD-only: why this pulse/weekly is being backfilled or edited (audit trail). */
 export const gmEditReasonSchema = Joi.object({
   edit_reason: requiredText(2000).required(),
 }).unknown(false);

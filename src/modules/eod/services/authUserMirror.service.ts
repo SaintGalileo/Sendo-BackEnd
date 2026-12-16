@@ -1,7 +1,7 @@
 /**
  * Admin sessions use public.users ids. Some EOD tables (notably eod_report_edit_events)
  * historically FKed to auth.users. Ensure those ids exist in auth.users before audit inserts,
- * so GM edits never fail with a misleading "no admin account" foreign-key error.
+ * so MD edits never fail with a misleading "no admin account" foreign-key error.
  */
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 

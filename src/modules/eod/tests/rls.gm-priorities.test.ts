@@ -55,10 +55,10 @@ describe('gm_priorities: creation and visibility', () => {
          VALUES ($1, 'Self-assigned', $2, $3)`,
         [teamIds.uyo, WEEK, DEADLINE],
       ),
-    ).rejects.toThrow(/Only the GM can create priorities|row-level security/);
+    ).rejects.toThrow(/Only the MD can create priorities|row-level security/);
   });
 
-  it('the GM creates an unpublished priority, recorded as created by the GM', async () => {
+  it('the MD creates an unpublished priority, recorded as created by the MD', async () => {
     const res = await createPriority(teamIds.uyo, 'Onboard 20 merchants in Uyo');
     uyoPriorityId = res.rows[0].id;
 
@@ -158,7 +158,7 @@ describe('gm_priorities: assignee updates', () => {
     expect(res.affectedRows).toBe(0);
   });
 
-  it('the status change is written to the audit trail, visible to GM and assignee only', async () => {
+  it('the status change is written to the audit trail, visible to MD and assignee only', async () => {
     await asUser(db, 'gm');
     const gm = await db.query<{ from_status: string | null; to_status: string; actor_user_id: string }>(
       `SELECT from_status, to_status, actor_user_id FROM public.gm_priority_status_events
@@ -199,7 +199,7 @@ describe('gm_priorities: assignee updates', () => {
   });
 });
 
-describe('gm_priorities: GM edits and reassignment', () => {
+describe('gm_priorities: MD edits and reassignment', () => {
   let priorityId: string;
 
   beforeAll(async () => {
@@ -207,7 +207,7 @@ describe('gm_priorities: GM edits and reassignment', () => {
     priorityId = res.rows[0].id;
   });
 
-  it('the GM can edit content and reassign; visibility follows the new assignee', async () => {
+  it('the MD can edit content and reassign; visibility follows the new assignee', async () => {
     await asUser(db, 'gm');
     const edit = await db.query(`UPDATE public.gm_priorities SET title = 'Recruit 8 couriers in Calabar' WHERE id = $1`, [
       priorityId,
@@ -225,7 +225,7 @@ describe('gm_priorities: GM edits and reassignment', () => {
     expect(oldAssignee.rows).toHaveLength(0);
   });
 
-  it('the GM can delete a priority; a roster member cannot', async () => {
+  it('the MD can delete a priority; a roster member cannot', async () => {
     const created = await createPriority(teamIds.engineer, 'Throwaway weekly target', false);
     const id = created.rows[0].id;
 
@@ -261,7 +261,7 @@ describe('team_members roster access', () => {
     ).rejects.toThrow(/row-level security/);
   });
 
-  it('the GM can read and update the roster', async () => {
+  it('the MD can read and update the roster', async () => {
     await asUser(db, 'gm');
     const rows = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM public.team_members`);
     expect(rows.rows[0].n).toBe(4);
@@ -318,7 +318,7 @@ describe('gm_priorities: targets become priorities when they are put in order', 
     expect(res.rows.every((r) => r.priority_rank === null)).toBe(true);
   });
 
-  it('the GM puts them in order, and may clear the order', async () => {
+  it('the MD puts them in order, and may clear the order', async () => {
     await asUser(db, 'gm');
     await db.query(`UPDATE public.gm_priorities SET priority_rank = 2 WHERE id = $1`, [a]);
     await db.query(`UPDATE public.gm_priorities SET priority_rank = 1 WHERE id = $1`, [c]);

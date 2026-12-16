@@ -1,5 +1,5 @@
 /**
- * PDF rendering for GM exports (landscape A4, repeated headers, page-number footer).
+ * PDF rendering for MD exports (landscape A4, repeated headers, page-number footer).
  *
  * Fonts: pdfkit's built-in Helvetica only covers WinAnsi, which drops names such as "Enwọñọ".
  * The DejaVu Sans TTF files (dejavu-fonts-ttf, licence in its README) cover the full Latin
