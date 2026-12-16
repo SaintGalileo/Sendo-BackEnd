@@ -42,6 +42,36 @@ function getPhoneVariants(rawPhone: string): string[] {
     return Array.from(variants);
 }
 
+/**
+ * Normalize any user-entered phone number into:
+ * - termii: digits-only international format required by Termii (e.g. "2348101234567")
+ * - e164: canonical E.164 format for storage/matching (e.g. "+2348101234567")
+ */
+function normalizePhoneForTermii(rawPhone: string): { e164: string; termii: string } {
+    let digits = String(rawPhone || '').replace(/\D/g, '');
+
+    // Handle accidental double country code e.g. +234234810...
+    while (digits.startsWith('234234') && digits.length > 13) {
+        digits = digits.slice(3);
+    }
+
+    // Handle +2340810... -> 234810...
+    if (digits.startsWith('2340') && digits.length >= 14) {
+        digits = `234${digits.slice(4)}`;
+    } else if (digits.startsWith('0') && digits.length >= 10) {
+        // Local Nigerian format: 08101234567 -> 2348101234567
+        digits = `234${digits.replace(/^0+/, '')}`;
+    } else if (digits.length === 10 && /^[789]/.test(digits)) {
+        // 10-digit Nigerian number without leading 0: 8101234567 -> 2348101234567
+        digits = `234${digits}`;
+    }
+
+    return {
+        termii: digits,
+        e164: digits ? `+${digits}` : String(rawPhone || '').trim(),
+    };
+}
+
 const OTP_RATE_LIMIT_MAX = 5;
 const OTP_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 const otpRequestLog = new Map<string, number[]>();
@@ -94,7 +124,16 @@ export class AuthService {
     }
 
     async sendOTP(phone: string): Promise<{ success: boolean; statusCode?: number; message: string }> {
-        const rateCheck = await this.checkAndRecordOtpRateLimit(phone);
+        const { e164, termii } = normalizePhoneForTermii(phone);
+        if (!termii || termii.length < 10) {
+            return {
+                success: false,
+                statusCode: 400,
+                message: 'Please enter a valid phone number.',
+            };
+        }
+
+        const rateCheck = await this.checkAndRecordOtpRateLimit(e164);
         if (!rateCheck.allowed) {
             return {
                 success: false,
@@ -108,7 +147,7 @@ export class AuthService {
 
         const { error } = await supabase.from('otps').insert([
             {
-                phone,
+                phone: e164,
                 otp_code: otpCode,
                 expires_at: expiresAt.toISOString(),
             },
@@ -122,20 +161,19 @@ export class AuthService {
         // Termii Integration
         try {
             if (TERMII_API_KEY) {
-                const cleanPhone = phone.startsWith('+') ? phone.substring(1) : phone;
                 const response = await axios.post(TERMII_URL, {
-                    to: cleanPhone,
+                    to: termii,
                     from: TERMII_SENDER_ID,
                     sms: `Your Sendo verification code is ${otpCode}. Valid for 10 minutes.`,
                     type: 'plain',
                     channel: 'dnd',
                     api_key: TERMII_API_KEY,
                 });
-                console.log(`[AUTH] OTP sent via Termii to ${phone}:`, response.data);
+                console.log(`[AUTH] OTP sent via Termii to ${termii}:`, response.data);
                 return { success: true, message: 'OTP sent successfully via SMS' };
             } else {
                 console.warn('[AUTH] Missing TERMII_API_KEY. OTP not sent but logged below.');
-                console.log(`[AUTH] DEBUG OTP: ${otpCode} for ${phone}`);
+                console.log(`[AUTH] DEBUG OTP: ${otpCode} for ${e164}`);
                 return { success: true, message: `OTP generated (Debug): ${otpCode}` };
             }
         } catch (err: any) {
@@ -145,16 +183,18 @@ export class AuthService {
     }
 
     async verifyOTP(phone: string, otpCode: string, role?: string, addStore?: boolean): Promise<{ success: boolean; message: string; data?: any; token?: string; isNewUser?: boolean; registrationToken?: string }> {
+        const { e164 } = normalizePhoneForTermii(phone);
+        const phoneVariants = getPhoneVariants(e164);
         const isDefaultOTP = otpCode === '123456';
         let otpData: any = null;
 
         if (isDefaultOTP) {
-            otpData = { id: 'default', phone };
+            otpData = { id: 'default', phone: e164 };
         } else {
             const { data, error: otpError } = await supabase
                 .from('otps')
                 .select('*')
-                .eq('phone', phone)
+                .in('phone', phoneVariants.length > 0 ? phoneVariants : [e164])
                 .eq('otp_code', otpCode)
                 .eq('is_verified', false)
                 .gt('expires_at', new Date().toISOString())
@@ -167,8 +207,6 @@ export class AuthService {
             }
             otpData = data;
         }
-
-        const phoneVariants = getPhoneVariants(phone);
 
         // Check if user exists across phone format variants (+234..., 0..., 234..., +2340...)
         const { data: matchedUsers, error: userError } = await supabase
@@ -1047,16 +1085,18 @@ export class AuthService {
         phone: string,
         otpCode: string,
     ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
+        const { e164 } = normalizePhoneForTermii(phone);
+        const phoneVariants = getPhoneVariants(e164);
         const isDefaultOTP = otpCode === '123456';
         let otpData: any = null;
 
         if (isDefaultOTP) {
-            otpData = { id: 'default', phone };
+            otpData = { id: 'default', phone: e164 };
         } else {
             const { data, error: otpError } = await supabase
                 .from('otps')
                 .select('*')
-                .eq('phone', phone)
+                .in('phone', phoneVariants.length > 0 ? phoneVariants : [e164])
                 .eq('otp_code', otpCode)
                 .eq('is_verified', false)
                 .gt('expires_at', new Date().toISOString())
@@ -1070,11 +1110,10 @@ export class AuthService {
             otpData = data;
         }
 
-        const phoneVariants = getPhoneVariants(phone);
         const { data: existingOwners } = await supabase
             .from('users')
             .select('id')
-            .in('phone', phoneVariants.length > 0 ? phoneVariants : [phone]);
+            .in('phone', phoneVariants.length > 0 ? phoneVariants : [e164]);
 
         const conflict = (existingOwners || []).find((u: any) => u.id !== userId);
         if (conflict) {
@@ -1087,7 +1126,7 @@ export class AuthService {
 
         const { data: updatedUser, error: updateError } = await supabase
             .from('users')
-            .update({ phone })
+            .update({ phone: e164 })
             .eq('id', userId)
             .select()
             .single();
