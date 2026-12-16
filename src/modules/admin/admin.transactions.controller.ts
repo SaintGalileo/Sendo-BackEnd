@@ -158,17 +158,6 @@ export class AdminTransactionsController {
         return res.status(withdrawalHttpStatus(result)).json(result);
     }
 
-    async getCourierEarnings(req: Request, res: Response) {
-        const filters = parseReportFilters(req.query as Record<string, unknown>);
-        const result = await service.getCourierEarnings(filters);
-        return res.status(result.success ? 200 : 500).json(result);
-    }
-
-    async createCourierEarning(req: Request, res: Response) {
-        const result = await service.createCourierEarning(req.body || {});
-        return res.status(result.success ? 201 : 400).json(result);
-    }
-
     async getDayWiseReport(req: Request, res: Response) {
         const filters = parseReportFilters(req.query as Record<string, unknown>);
         const result = await service.getDayWiseReport(filters);

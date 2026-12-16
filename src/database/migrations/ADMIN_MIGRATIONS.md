@@ -99,7 +99,7 @@ Use **#5 alone** if starting fresh on a DB that already has base Sendo tables (`
 | Item bulk | `app/api/admin/items/bulk-import/route.ts` | `admin/item/bulk-import/` |
 | Withdraw methods | `app/api/admin/settings/withdraw-methods/` | `transactions/withdraw-method/` |
 | Custom roles | `app/api/admin/settings/custom-roles/` | `users/custom-role/create/` |
-| Courier earnings | `app/api/admin/transactions/courier/earnings/route.ts` | `transactions/provide-courier-earnings/` |
+| Courier earnings ledger | Written by completed trips and Balance Adjustments | `admin/reports/finance/adjustments` |
 | Rental | `app/api/admin/rental/` | `admin/rental/provider/`, `vehicle/` |
 | Admin register | `app/api/auth/register/route.ts` | `app/register/RegisterForm.tsx` |
 | Units | `app/api/admin/units/` | `admin/unit/add/`, `edit/` |
