@@ -141,6 +141,83 @@ async function resolveReportMerchantIds(filters: ReportFilters): Promise<string[
     return resolveEffectiveMerchantIds(scopeIds, filters.merchant_id);
 }
 
+type DisbursementClass = 'pending' | 'processing' | 'completed' | 'failed';
+
+/** Released withdrawals, shown on the disbursement lists and report. */
+function classifyDisbursement(row: { status?: unknown; payout_status?: unknown }): DisbursementClass {
+    const payout = String(row.payout_status || '').toLowerCase();
+    const status = String(row.status || '').toLowerCase();
+    if (payout === 'failed' || payout === 'reversed' || payout === 'needs_otp') return 'failed';
+    if (payout === 'success' || status === 'paid') return 'completed';
+    if (payout === 'processing' || payout === 'unknown') return 'processing';
+    return 'pending';
+}
+
+function disbursementStatusMatches(classified: DisbursementClass, filter?: string): boolean {
+    const st = String(filter || '').trim().toLowerCase();
+    if (!st || st === 'all') return true;
+    if (st === 'partially_completed' || st === 'processing') return classified === 'processing';
+    if (st === 'canceled' || st === 'cancelled' || st === 'failed' || st === 'rejected') return classified === 'failed';
+    if (st === 'completed' || st === 'paid' || st === 'success') return classified === 'completed';
+    if (st === 'pending' || st === 'approved') return classified === 'pending';
+    return classified === st;
+}
+
+function emptyDisbursementSummary() {
+    return {
+        totalCount: 0,
+        totalAmount: 0,
+        pendingCount: 0,
+        pendingAmount: 0,
+        completedCount: 0,
+        completedAmount: 0,
+        failedCount: 0,
+        failedAmount: 0,
+    };
+}
+
+function summarizeDisbursements(rows: Array<{ status?: unknown; amount?: unknown }>) {
+    const summary = emptyDisbursementSummary();
+    for (const row of rows) {
+        const st = String(row.status || '');
+        const amt = num(row.amount);
+        summary.totalCount += 1;
+        summary.totalAmount += amt;
+        if (st === 'pending' || st === 'processing') {
+            summary.pendingCount += 1;
+            summary.pendingAmount += amt;
+        } else if (st === 'completed') {
+            summary.completedCount += 1;
+            summary.completedAmount += amt;
+        } else if (st === 'failed') {
+            summary.failedCount += 1;
+            summary.failedAmount += amt;
+        }
+    }
+    summary.totalAmount = round2(summary.totalAmount);
+    summary.pendingAmount = round2(summary.pendingAmount);
+    summary.completedAmount = round2(summary.completedAmount);
+    summary.failedAmount = round2(summary.failedAmount);
+    return summary;
+}
+
+function payoutNote(row: Record<string, unknown>, classified: DisbursementClass): string | null {
+    const err = String(row.payout_error || '').trim();
+    if (classified === 'failed') return err || 'The transfer did not go through.';
+    if (classified === 'processing') return 'Paystack transfer is in progress.';
+    if (classified === 'completed' && String(row.payout_status || '') === 'success') return 'Paid through Paystack.';
+    if (classified === 'completed') return 'Marked paid after the transfer.';
+    if (String(row.status || '').toLowerCase() === 'approved') return 'Approved and waiting for the transfer.';
+    if (String(row.status || '').toLowerCase() === 'pending') {
+        return 'This request has not been released yet. It is still on Withdrawal Requests.';
+    }
+    return err || null;
+}
+
+function reportScopeSet(value?: string): boolean {
+    return Boolean(value && value !== 'all');
+}
+
 function applyDateRange<
     T extends {
         gte: (col: string, val: string) => T;
@@ -1096,139 +1173,125 @@ export class AdminTransactionsService {
         filters: ReportFilters,
     ) {
         const { page, limit } = buildPagination(filters.page, filters.limit);
+        const blank = emptyDisbursementSummary();
+        const table = kind === 'store' ? 'withdrawal_requests' : 'courier_withdrawal_requests';
 
         let merchantScope: string[] | null = null;
         if (kind === 'store') {
             merchantScope = await resolveReportMerchantIds(filters);
             if (merchantScope && merchantScope.length === 0) {
-                return emptyList('No disbursements match these filters', page, limit, {
-                    totalCount: 0,
-                    totalAmount: 0,
-                    pendingCount: 0,
-                    pendingAmount: 0,
-                    completedCount: 0,
-                    completedAmount: 0,
-                    failedCount: 0,
-                    failedAmount: 0,
-                });
+                return emptyList('No payouts match these filters', page, limit, blank);
             }
         }
 
         let query = supabase
-            .from('disbursements')
-            .select('*', { count: 'exact' })
-            .eq('type', kind)
+            .from(table)
+            .select('*')
+            .in('status', ['approved', 'paid'])
             .order('created_at', { ascending: false })
             .limit(2000);
 
         query = applyDateRange(query, filters.from, filters.to);
-        if (filters.status && filters.status !== 'all') {
-            const st = filters.status.toLowerCase();
-            if (st === 'canceled' || st === 'cancelled') {
-                query = query.in('status', ['cancelled', 'canceled', 'failed']);
-            } else {
-                query = query.eq('status', st);
-            }
-        }
-        if (kind === 'store' && merchantScope) {
-            query = query.in('merchant_id', merchantScope);
-        }
+        if (kind === 'store' && merchantScope) query = query.in('merchant_id', merchantScope);
         if (kind === 'courier' && filters.courier_id && filters.courier_id !== 'all') {
             query = query.eq('courier_id', filters.courier_id);
         }
 
         const { data, error } = await query;
         if (error) {
-            return emptyList('Disbursements table not available yet', page, limit, {
-                totalCount: 0,
-                totalAmount: 0,
-                pendingCount: 0,
-                pendingAmount: 0,
-                completedCount: 0,
-                completedAmount: 0,
-                failedCount: 0,
-                failedAmount: 0,
-            });
+            return {
+                success: false as const,
+                message: error.message || 'Payouts could not be loaded',
+                data: [] as unknown[],
+                summary: blank,
+                pagination: { page, limit, total: 0, totalPages: 0 },
+            };
         }
 
         const rawRows = (data || []) as Record<string, unknown>[];
         const mIds = Array.from(new Set(rawRows.map((r) => String(r.merchant_id || '')).filter(Boolean)));
         const cIds = Array.from(new Set(rawRows.map((r) => String(r.courier_id || '')).filter(Boolean)));
+        const userIds = Array.from(new Set(rawRows.map((r) => String(r.user_id || '')).filter(Boolean)));
 
-        const [merchantsRes, couriersRes] = await Promise.all([
+        const [merchantsRes, couriersRes, usersRes] = await Promise.all([
             mIds.length > 0
-                ? supabase.from('merchants').select('id, name, type, city, state, phone').in('id', mIds)
+                ? supabase.from('merchants').select('id, name, type, city, state').in('id', mIds)
                 : Promise.resolve({ data: [] as any[] }),
             cIds.length > 0
                 ? supabase
                       .from('couriers')
-                      .select('id, name, user:users!couriers_user_id_fkey(first_name, last_name, phone)')
+                      .select('id, name, user:users!couriers_user_id_fkey(first_name, last_name)')
                       .in('id', cIds)
+                : Promise.resolve({ data: [] as any[] }),
+            userIds.length > 0
+                ? supabase.from('users').select('id, first_name, last_name').in('id', userIds)
                 : Promise.resolve({ data: [] as any[] }),
         ]);
 
         const mMap = new Map<string, any>((merchantsRes.data || []).map((m: any) => [m.id, m]));
         const cMap = new Map<string, any>((couriersRes.data || []).map((c: any) => [c.id, c]));
+        const uMap = new Map<string, any>((usersRes.data || []).map((u: any) => [u.id, u]));
 
         let enriched = rawRows.map((r) => {
             const m = r.merchant_id ? mMap.get(String(r.merchant_id)) : null;
             const c = r.courier_id ? cMap.get(String(r.courier_id)) : null;
-            const cu = c?.user as { first_name?: string; last_name?: string; phone?: string } | undefined;
+            const u = r.user_id ? uMap.get(String(r.user_id)) : null;
+            const cu = c?.user as { first_name?: string; last_name?: string } | undefined;
             const courierName =
                 String(c?.name || '').trim() ||
                 `${cu?.first_name || ''} ${cu?.last_name || ''}`.trim() ||
-                String(r.courier_name || '—');
-            const storeName = String(m?.name || r.store_name || r.merchant_name || '—');
-            const zone = m ? [m.city, m.state].filter(Boolean).join(', ') : null;
+                `${u?.first_name || ''} ${u?.last_name || ''}`.trim() ||
+                String(r.account_name || 'Courier');
+            const storeName = String(m?.name || r.account_name || 'Merchant');
+            const zone = m ? [m.city, m.state].filter(Boolean).join(', ') : '';
+            const reference = String(r.payout_reference || '').trim();
             return {
                 ...r,
+                type: kind,
+                status: classifyDisbursement(r),
+                withdrawal_status: r.status,
+                amount: num(r.amount),
                 total_amount: num(r.amount),
+                reference: reference || null,
                 merchant_name: m?.name || null,
-                store_name: storeName !== '—' ? storeName : null,
-                courier_name: courierName !== '—' ? courierName : null,
+                store_name: kind === 'store' ? storeName : null,
+                courier_name: kind === 'courier' ? courierName : null,
                 recipient_name: kind === 'store' ? storeName : courierName,
-                zone,
+                zone: zone || null,
                 module: m?.type ? merchantTypeLabel(m.type) : kind === 'courier' ? 'Delivery' : '—',
+                id: r.id,
+                bank_name: r.bank_name,
+                account_number: r.account_number,
+                account_name: r.account_name,
+                created_at: r.created_at,
             };
         });
 
+        enriched = enriched.filter((r) =>
+            disbursementStatusMatches(r.status as DisbursementClass, filters.status),
+        );
+
         const search = String(filters.search || '').trim().toLowerCase();
         if (search) {
-            enriched = enriched.filter((r: any) =>
-                [r.id, r.reference, r.recipient_name, r.store_name, r.courier_name, r.status, r.zone]
-                    .some((v) => String(v || '').toLowerCase().includes(search)),
+            enriched = enriched.filter((r) =>
+                [
+                    r.id,
+                    r.reference,
+                    r.recipient_name,
+                    r.store_name,
+                    r.courier_name,
+                    r.bank_name,
+                    r.account_number,
+                    r.account_name,
+                    r.zone,
+                    r.status,
+                ].some((v) => String(v || '').toLowerCase().includes(search)),
             );
         }
 
-        const summary = {
-            totalCount: enriched.length,
-            totalAmount: round2(enriched.reduce((s, r) => s + num((r as any).amount), 0)),
-            pendingCount: 0,
-            pendingAmount: 0,
-            completedCount: 0,
-            completedAmount: 0,
-            failedCount: 0,
-            failedAmount: 0,
-        };
-        for (const r of enriched) {
-            const st = String((r as any).status || '').toLowerCase();
-            const amt = num((r as any).amount);
-            if (st === 'pending' || st === 'processing') {
-                summary.pendingCount += 1;
-                summary.pendingAmount += amt;
-            } else if (st === 'completed' || st === 'paid' || st === 'success') {
-                summary.completedCount += 1;
-                summary.completedAmount += amt;
-            } else if (st === 'failed' || st === 'cancelled' || st === 'rejected') {
-                summary.failedCount += 1;
-                summary.failedAmount += amt;
-            }
-        }
-        summary.pendingAmount = round2(summary.pendingAmount);
-        summary.completedAmount = round2(summary.completedAmount);
-        summary.failedAmount = round2(summary.failedAmount);
-
-        const paged = paginateArray(enriched, page, limit);
+        const summary = summarizeDisbursements(enriched);
+        const numbered = enriched.map((r, i) => ({ ...r, sl: i + 1 }));
+        const paged = paginateArray(numbered, page, limit);
         return {
             success: true as const,
             data: paged.items,
@@ -1256,94 +1319,107 @@ export class AdminTransactionsService {
     async getDisbursementById(id: string) {
         const cleanId = String(id || '').trim();
         if (!cleanId) {
-            return { success: false, statusCode: 400, message: 'Disbursement ID is required', data: null };
+            return { success: false, statusCode: 400, message: 'Payout id is required', data: null };
         }
 
-        const { data, error } = await supabase
-            .from('disbursements')
-            .select('*')
-            .eq('id', cleanId)
-            .maybeSingle();
-
-        if (error) {
-            return {
-                success: false,
-                statusCode: isMissingRelation(error) ? 404 : 500,
-                message: error.message || 'Disbursement not found',
-                data: null,
-            };
-        }
-        if (!data) {
-            return { success: false, statusCode: 404, message: 'Disbursement not found', data: null };
+        const storeRes = await supabase.from('withdrawal_requests').select('*').eq('id', cleanId).maybeSingle();
+        if (storeRes.error && String(storeRes.error.code) === '22P02') {
+            return { success: false, statusCode: 400, message: 'Payout id is not valid', data: null };
         }
 
-        const row = data as Record<string, unknown>;
-        let merchant: Record<string, unknown> | null = null;
-        let courier: Record<string, unknown> | null = null;
+        let row = (storeRes.data || null) as Record<string, unknown> | null;
+        let kind: 'store' | 'courier' = 'store';
+        if (!row) {
+            if (storeRes.error) {
+                return { success: false, statusCode: 500, message: storeRes.error.message, data: null };
+            }
+            const courierRes = await supabase
+                .from('courier_withdrawal_requests')
+                .select('*')
+                .eq('id', cleanId)
+                .maybeSingle();
+            if (courierRes.error) {
+                return { success: false, statusCode: 500, message: courierRes.error.message, data: null };
+            }
+            row = (courierRes.data || null) as Record<string, unknown> | null;
+            kind = 'courier';
+        }
+        if (!row) {
+            return { success: false, statusCode: 404, message: 'Payout not found', data: null };
+        }
 
-        if (row.merchant_id) {
+        let recipientName = String(row.account_name || (kind === 'store' ? 'Merchant' : 'Courier'));
+        const recipientId =
+            kind === 'store' ? String(row.merchant_id || '') || null : String(row.courier_id || '') || null;
+        let zone: string | null = null;
+
+        if (kind === 'store' && row.merchant_id) {
             const mRes = await supabase
                 .from('merchants')
-                .select('id, name, type, phone, contact_email, city, state')
+                .select('id, name, city, state')
                 .eq('id', String(row.merchant_id))
                 .maybeSingle();
-            if (!mRes.error && mRes.data) merchant = mRes.data as Record<string, unknown>;
-        }
-        if (row.courier_id) {
-            const cRes = await supabase
-                .from('couriers')
-                .select('id, name, vehicle_type, user:users!couriers_user_id_fkey(first_name, last_name, phone, email)')
-                .eq('id', String(row.courier_id))
-                .maybeSingle();
-            if (!cRes.error && cRes.data) courier = cRes.data as Record<string, unknown>;
+            if (mRes.data) {
+                recipientName = String(mRes.data.name || recipientName);
+                zone = [mRes.data.city, mRes.data.state].filter(Boolean).join(', ') || null;
+            }
+        } else if (row.courier_id || row.user_id) {
+            if (row.courier_id) {
+                const cRes = await supabase
+                    .from('couriers')
+                    .select('id, name, user:users!couriers_user_id_fkey(first_name, last_name)')
+                    .eq('id', String(row.courier_id))
+                    .maybeSingle();
+                const c = cRes.data as { name?: string; user?: { first_name?: string; last_name?: string } } | null;
+                const cu = c?.user;
+                const named =
+                    String(c?.name || '').trim() || `${cu?.first_name || ''} ${cu?.last_name || ''}`.trim();
+                if (named) recipientName = named;
+            }
+            if (recipientName === 'Courier' && row.user_id) {
+                const uRes = await supabase
+                    .from('users')
+                    .select('first_name, last_name')
+                    .eq('id', String(row.user_id))
+                    .maybeSingle();
+                const named = `${uRes.data?.first_name || ''} ${uRes.data?.last_name || ''}`.trim();
+                if (named) recipientName = named;
+            }
         }
 
-        let relatedWithdrawals: Record<string, unknown>[] = [];
-        if (String(row.type || '').toLowerCase() === 'courier' && row.courier_id) {
-            const wRes = await supabase
-                .from('courier_withdrawal_requests')
-                .select('id, amount, status, bank_name, account_number, account_name, created_at, paid_at')
-                .eq('courier_id', String(row.courier_id))
+        let related: Record<string, unknown>[] = [];
+        if (recipientId) {
+            const history = await supabase
+                .from(kind === 'store' ? 'withdrawal_requests' : 'courier_withdrawal_requests')
+                .select('id, amount, status, payout_status, bank_name, account_number, account_name, created_at, paid_at')
+                .eq(kind === 'store' ? 'merchant_id' : 'courier_id', recipientId)
                 .order('created_at', { ascending: false })
                 .limit(20);
-            if (!wRes.error && wRes.data) relatedWithdrawals = wRes.data as Record<string, unknown>[];
-        } else if (row.merchant_id) {
-            const wRes = await supabase
-                .from('withdrawal_requests')
-                .select('id, amount, status, bank_name, account_number, account_name, created_at, paid_at')
-                .eq('merchant_id', String(row.merchant_id))
-                .order('created_at', { ascending: false })
-                .limit(20);
-            if (!wRes.error && wRes.data) relatedWithdrawals = wRes.data as Record<string, unknown>[];
+            if (!history.error && history.data) related = history.data as Record<string, unknown>[];
         }
 
-        const cu = courier?.user as { first_name?: string; last_name?: string; phone?: string; email?: string } | undefined;
-        const courierName =
-            String(courier?.name || '').trim() ||
-            `${cu?.first_name || ''} ${cu?.last_name || ''}`.trim() ||
-            null;
-
+        const classified = classifyDisbursement(row);
         return {
             success: true,
             data: {
-                ...row,
+                id: row.id,
+                type: kind,
+                recipient_id: recipientId,
+                recipient_name: recipientName,
+                zone,
                 amount: num(row.amount),
-                merchant,
-                courier: courier
-                    ? {
-                          id: courier.id,
-                          name: courierName || 'Courier',
-                          vehicle_type: courier.vehicle_type ?? null,
-                          phone: cu?.phone ?? null,
-                          email: cu?.email ?? null,
-                      }
-                    : null,
-                recipient_name:
-                    String(row.type || '').toLowerCase() === 'courier'
-                        ? courierName || 'Courier'
-                        : String(merchant?.name || 'Store'),
-                zone: merchant ? [merchant.city, merchant.state].filter(Boolean).join(', ') : null,
-                related_withdrawals: relatedWithdrawals,
+                status: classified,
+                withdrawal_status: row.status,
+                reference: String(row.payout_reference || '').trim() || null,
+                notes: payoutNote(row, classified),
+                payout_status: row.payout_status || null,
+                bank_name: row.bank_name || null,
+                account_number: row.account_number || null,
+                account_name: row.account_name || null,
+                paid_at: row.paid_at || null,
+                created_at: row.created_at,
+                updated_at: row.paid_at || row.payout_attempted_at || row.updated_at || null,
+                related_withdrawals: related,
             },
         };
     }
@@ -2156,121 +2232,33 @@ export class AdminTransactionsService {
                   ? 'courier'
                   : null;
 
-        let merchantScope: string[] | null = null;
-        if (kindFilter !== 'courier' && (filters.zone || filters.city || filters.state || filters.module || filters.merchant_id)) {
-            merchantScope = await resolveReportMerchantIds(filters);
-            if (merchantScope && merchantScope.length === 0) {
-                return emptyList('No disbursements match these filters', page, limit, {
-                    totalCount: 0,
-                    totalAmount: 0,
-                    pendingAmount: 0,
-                    completedAmount: 0,
-                    failedAmount: 0,
-                });
-            }
-        }
+        const storeScoped =
+            reportScopeSet(filters.zone) ||
+            reportScopeSet(filters.city) ||
+            reportScopeSet(filters.state) ||
+            reportScopeSet(filters.module) ||
+            reportScopeSet(filters.merchant_id);
+        const courierScoped = reportScopeSet(filters.courier_id);
+        const wantStore = kindFilter === 'store' || (!kindFilter && (!courierScoped || storeScoped));
+        const wantCourier = kindFilter === 'courier' || (!kindFilter && (!storeScoped || courierScoped));
 
-        let query = supabase
-            .from('disbursements')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(2000);
+        if (wantStore && !wantCourier) return this.queryDisbursementsByType('store', filters);
+        if (wantCourier && !wantStore) return this.queryDisbursementsByType('courier', filters);
 
-        query = applyDateRange(query, filters.from, filters.to);
-        if (kindFilter) query = query.eq('type', kindFilter);
-        if (filters.status && filters.status !== 'all') query = query.eq('status', filters.status.toLowerCase());
-        if (merchantScope) query = query.in('merchant_id', merchantScope);
-        if (filters.courier_id && filters.courier_id !== 'all') query = query.eq('courier_id', filters.courier_id);
-
-        const { data, error } = await query;
-        if (error) {
-            return emptyList(
-                'Disbursement report is not available until disbursements are stored in the database.',
-                page,
-                limit,
-                {
-                    totalCount: 0,
-                    totalAmount: 0,
-                    pendingAmount: 0,
-                    completedAmount: 0,
-                    failedAmount: 0,
-                },
-            );
-        }
-
-        const rawRows = (data || []) as Record<string, unknown>[];
-        const mIds = Array.from(new Set(rawRows.map((r) => String(r.merchant_id || '')).filter(Boolean)));
-        const cIds = Array.from(new Set(rawRows.map((r) => String(r.courier_id || '')).filter(Boolean)));
-
-        const [mRes, cRes] = await Promise.all([
-            mIds.length > 0
-                ? supabase.from('merchants').select('id, name, type, city, state').in('id', mIds)
-                : Promise.resolve({ data: [] as any[] }),
-            cIds.length > 0
-                ? supabase
-                      .from('couriers')
-                      .select('id, name, user:users!couriers_user_id_fkey(first_name, last_name)')
-                      .in('id', cIds)
-                : Promise.resolve({ data: [] as any[] }),
+        const wide = { ...filters, page: 1, limit: 2000 };
+        const [store, courier] = await Promise.all([
+            this.queryDisbursementsByType('store', wide),
+            this.queryDisbursementsByType('courier', wide),
         ]);
+        if (!store.success) return store;
+        if (!courier.success) return courier;
 
-        const mMap = new Map<string, any>((mRes.data || []).map((m: any) => [m.id, m]));
-        const cMap = new Map<string, any>((cRes.data || []).map((c: any) => [c.id, c]));
-
-        let rows = rawRows.map((r, i) => {
-            const m = r.merchant_id ? mMap.get(String(r.merchant_id)) : null;
-            const c = r.courier_id ? cMap.get(String(r.courier_id)) : null;
-            const cu = c?.user as { first_name?: string; last_name?: string } | undefined;
-            const cName =
-                String(c?.name || '').trim() ||
-                `${cu?.first_name || ''} ${cu?.last_name || ''}`.trim() ||
-                null;
-            const recipient =
-                String(r.type || '').toLowerCase() === 'courier'
-                    ? cName || 'Courier'
-                    : m?.name || 'Store';
-            return {
-                ...r,
-                sl: i + 1,
-                amount: num(r.amount),
-                total_amount: num(r.amount),
-                store_name: m?.name ?? null,
-                courier_name: cName,
-                recipient_name: recipient,
-                zone: m ? [m.city, m.state].filter(Boolean).join(', ') : null,
-                module: m?.type ? merchantTypeLabel(m.type) : String(r.type || '').toLowerCase() === 'courier' ? 'Delivery' : '—',
-            };
-        });
-
-        const search = String(filters.search || '').trim().toLowerCase();
-        if (search) {
-            rows = rows.filter((r: any) =>
-                [r.id, r.reference, r.recipient_name, r.store_name, r.courier_name, r.status, r.zone]
-                    .some((v) => String(v || '').toLowerCase().includes(search)),
-            );
-        }
-
-        const summary = {
-            totalCount: rows.length,
-            totalAmount: round2(rows.reduce((s, r) => s + num((r as any).amount), 0)),
-            pendingAmount: round2(
-                rows
-                    .filter((r: any) => ['pending', 'processing'].includes(String(r.status || '').toLowerCase()))
-                    .reduce((s, r) => s + num(r.amount), 0),
-            ),
-            completedAmount: round2(
-                rows
-                    .filter((r: any) => ['completed', 'paid', 'success'].includes(String(r.status || '').toLowerCase()))
-                    .reduce((s, r) => s + num(r.amount), 0),
-            ),
-            failedAmount: round2(
-                rows
-                    .filter((r: any) => ['failed', 'cancelled', 'rejected'].includes(String(r.status || '').toLowerCase()))
-                    .reduce((s, r) => s + num(r.amount), 0),
-            ),
-        };
-
-        const paged = paginateArray(rows, page, limit);
+        const rows = [...(store.data as any[]), ...(courier.data as any[])].sort((a, b) =>
+            String(b.created_at || '').localeCompare(String(a.created_at || '')),
+        );
+        const summary = summarizeDisbursements(rows);
+        const numbered = rows.map((r, i) => ({ ...r, sl: i + 1 }));
+        const paged = paginateArray(numbered, page, limit);
         return {
             success: true,
             data: paged.items,
