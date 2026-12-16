@@ -229,7 +229,21 @@ export class AuthController {
         }
 
         const result = await authService.sendEmailOTP(email);
-        return res.status(result.success ? 200 : 500).json(result);
+        return res.status(result.statusCode || (result.success ? 200 : 500)).json(result);
+    }
+
+    async verifyEmailAuthOTP(req: Request, res: Response) {
+        const { email, otpCode, role, addStore } = req.body || {};
+
+        if (!email || !otpCode) {
+            return res.status(400).json({
+                success: false,
+                message: 'Email and OTP code are required',
+            });
+        }
+
+        const result = await authService.verifyEmailAuthOTP(email, otpCode, role, addStore);
+        return res.status(result.success ? 200 : 401).json(result);
     }
 
     async verifyEmailOTP(req: AuthRequest, res: Response) {
@@ -244,6 +258,50 @@ export class AuthController {
 
         const result = await authService.verifyEmailOTP(email, otpCode, req.user?.id);
         return res.status(result.success ? 200 : 401).json(result);
+    }
+
+    async sendLinkPhoneOTP(req: AuthRequest, res: Response) {
+        const userId = req.user?.id;
+        const { phone } = req.body || {};
+        if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+        if (!phone) return res.status(400).json({ success: false, message: 'Phone number is required' });
+
+        const result = await authService.sendLinkPhoneOTP(userId, phone);
+        return res.status(result.statusCode || (result.success ? 200 : 400)).json(result);
+    }
+
+    async verifyLinkPhoneOTP(req: AuthRequest, res: Response) {
+        const userId = req.user?.id;
+        const { phone, otpCode } = req.body || {};
+        if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+        if (!phone || !otpCode) {
+            return res.status(400).json({ success: false, message: 'Phone number and OTP code are required' });
+        }
+
+        const result = await authService.verifyLinkPhoneOTP(userId, phone, otpCode);
+        return res.status(result.success ? 200 : 400).json(result);
+    }
+
+    async sendLinkEmailOTP(req: AuthRequest, res: Response) {
+        const userId = req.user?.id;
+        const { email } = req.body || {};
+        if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+        if (!email) return res.status(400).json({ success: false, message: 'Email is required' });
+
+        const result = await authService.sendLinkEmailOTP(userId, email);
+        return res.status(result.statusCode || (result.success ? 200 : 400)).json(result);
+    }
+
+    async verifyLinkEmailOTP(req: AuthRequest, res: Response) {
+        const userId = req.user?.id;
+        const { email, otpCode } = req.body || {};
+        if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
+        if (!email || !otpCode) {
+            return res.status(400).json({ success: false, message: 'Email and OTP code are required' });
+        }
+
+        const result = await authService.verifyLinkEmailOTP(userId, email, otpCode);
+        return res.status(result.success ? 200 : 400).json(result);
     }
 
     async refreshRegistrationToken(req: AuthRequest, res: Response) {

@@ -36,6 +36,10 @@ export class EmailService {
         }
 
         // Default to Resend for non-OTP or if Termii is not configured/fails
+        return await this.sendEmailViaResend(email, title, content);
+    }
+
+    async sendEmailViaResend(email: string, title: string, content: string): Promise<{ success: boolean; message: string }> {
         try {
             const from = process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM || EmailService.fromEmail;
             const { data, error } = await resend.emails.send({

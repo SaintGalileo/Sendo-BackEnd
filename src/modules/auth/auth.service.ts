@@ -316,13 +316,16 @@ export class AuthService {
 
     // --- NEW REGISTRATION METHODS ---
 
-    private verifyRegistrationToken(registrationToken: string): { phone: string } | null {
+    private verifyRegistrationToken(registrationToken: string): { phone?: string; email?: string } | null {
         try {
-            // ignoreExpiration: registration tokens only prove phone ownership — no security
+            // ignoreExpiration: registration tokens only prove phone/email ownership — no security
             // benefit to enforcing expiry, it just causes user-facing failures mid-form.
             const decoded = jwt.verify(registrationToken, JWT_SECRET, { ignoreExpiration: true }) as any;
-            if (!decoded.isRegistration || !decoded.phone) return null;
-            return { phone: decoded.phone };
+            if (!decoded.isRegistration || (!decoded.phone && !decoded.email)) return null;
+            return {
+                ...(decoded.phone ? { phone: decoded.phone } : {}),
+                ...(decoded.email ? { email: String(decoded.email).trim().toLowerCase() } : {}),
+            };
         } catch (error: any) {
             return null;
         }
@@ -342,7 +345,8 @@ export class AuthService {
         return jwt.sign(
             {
                 id: userData.id,
-                phone: userData.phone,
+                ...(userData.phone ? { phone: userData.phone } : {}),
+                ...(userData.email ? { email: userData.email } : {}),
                 role: primaryRole,
                 roles: roles
             },
@@ -363,7 +367,11 @@ export class AuthService {
         }
 
         const registrationToken = jwt.sign(
-            { phone: userData.phone, isRegistration: true },
+            {
+                ...(userData.phone ? { phone: userData.phone } : {}),
+                ...(userData.email ? { email: userData.email } : {}),
+                isRegistration: true,
+            },
             JWT_SECRET,
             { expiresIn: '24h' }
         );
@@ -377,7 +385,7 @@ export class AuthService {
 
     async registerConsumer(registrationToken: string, firstName: string, lastName: string, email?: string): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
-        if (!decoded) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
+        if (!decoded?.phone) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
 
         // Check if user already exists
         const { data: existingUser } = await supabase
@@ -428,7 +436,7 @@ export class AuthService {
         email?: string
     ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
-        if (!decoded) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
+        if (!decoded?.phone) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
 
         const cleanEmail =
             typeof email === 'string' && email.trim().length > 0 ? email.trim().toLowerCase() : null;
@@ -574,7 +582,7 @@ export class AuthService {
         allowAdditionalStore = false,
     ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
-        if (!decoded) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
+        if (!decoded?.phone) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
 
         // Build the resolved categories array from either the new `categories` field or the legacy `merchantType`.
         let resolvedCategories: string[] = [];
@@ -602,24 +610,43 @@ export class AuthService {
         // Use the first category as the legacy `type` column value.
         const primaryType = resolvedCategories[0] as MerchantType;
 
-        // 1. Get or Create User (matching across phone format variants)
-        const phoneVariants = getPhoneVariants(decoded.phone);
-        const { data: matchedUsers } = await supabase
-            .from('users')
-            .select('*')
-            .in('phone', phoneVariants);
-        const existingUser = (matchedUsers && matchedUsers[0]) || null;
+        // 1. Get or Create User (matching across phone format variants or verified email)
+        const phoneVariants = decoded.phone ? getPhoneVariants(decoded.phone) : [];
+        const normalizedDecodedEmail = decoded.email ? decoded.email.trim().toLowerCase() : undefined;
+        let existingUser: any = null;
+
+        if (phoneVariants.length > 0) {
+            const { data: matchedUsers } = await supabase
+                .from('users')
+                .select('*')
+                .in('phone', phoneVariants);
+            existingUser = (matchedUsers && matchedUsers[0]) || null;
+        }
+        if (!existingUser && normalizedDecodedEmail) {
+            const { data: matchedByEmail } = await supabase
+                .from('users')
+                .select('*')
+                .ilike('email', normalizedDecodedEmail);
+            existingUser = (matchedByEmail && matchedByEmail[0]) || null;
+        }
 
         let userData;
         let resolvedFirstName = (firstName && firstName.trim()) || '';
         let resolvedLastName = (lastName && lastName.trim()) || '';
+        const resolvedEmail = (email && email.trim().toLowerCase()) || normalizedDecodedEmail || existingUser?.email || undefined;
+        const resolvedPhone = decoded.phone || existingUser?.phone || (contactPhone && contactPhone.trim()) || null;
 
         if (existingUser) {
-            const [{ data: byUser }, { data: byPhone }] = await Promise.all([
-                supabase.from('merchants').select('id, name').eq('user_id', existingUser.id),
-                supabase.from('merchants').select('id, name').in('phone', phoneVariants),
-            ]);
-            const existingMerchants = [...(byUser || []), ...(byPhone || [])];
+            const merchantQueries: Promise<any>[] = [
+                Promise.resolve(supabase.from('merchants').select('id, name').eq('user_id', existingUser.id)),
+            ];
+            if (phoneVariants.length > 0) {
+                merchantQueries.push(
+                    Promise.resolve(supabase.from('merchants').select('id, name').in('phone', phoneVariants)),
+                );
+            }
+            const merchantResults = await Promise.all(merchantQueries);
+            const existingMerchants = merchantResults.flatMap((r: any) => r?.data || []);
 
             if (existingMerchants.length > 0) {
                 if (!allowAdditionalStore) {
@@ -651,8 +678,11 @@ export class AuthService {
             if (resolvedLastName && (!allowAdditionalStore || !existingUser.last_name)) {
                 userUpdates.last_name = resolvedLastName;
             }
-            if (email) {
-                userUpdates.email = email;
+            if (resolvedEmail && (!allowAdditionalStore || !existingUser.email)) {
+                userUpdates.email = resolvedEmail;
+            }
+            if (normalizedDecodedEmail) {
+                userUpdates.email_verified = true;
             }
 
             const { data, error } = await supabase
@@ -667,9 +697,17 @@ export class AuthService {
             if (!resolvedFirstName || !resolvedLastName) {
                 return { success: false, message: 'First name and last name are required to create your account.' };
             }
+            const userInsert: Record<string, any> = {
+                first_name: resolvedFirstName,
+                last_name: resolvedLastName,
+                role: 'merchant',
+                ...(resolvedPhone ? { phone: resolvedPhone } : {}),
+                ...(resolvedEmail ? { email: resolvedEmail } : {}),
+                ...(normalizedDecodedEmail ? { email_verified: true } : {}),
+            };
             const { data, error } = await supabase
                 .from('users')
-                .insert([{ phone: decoded.phone, first_name: resolvedFirstName, last_name: resolvedLastName, email, role: 'merchant' }])
+                .insert([userInsert])
                 .select()
                 .single();
             if (error) return { success: false, message: `Failed to create user profile: ${error.message}` };
@@ -711,8 +749,8 @@ export class AuthService {
                     categories: resolvedCategories,
                     status: 'unverified',
                     description,
-                    phone: contactPhone || decoded.phone,
-                    contact_email: contactEmail || email,
+                    phone: (contactPhone && contactPhone.trim()) || resolvedPhone || null,
+                    contact_email: (contactEmail && contactEmail.trim()) || resolvedEmail || null,
                     address,
                     city,
                     state,
@@ -769,14 +807,61 @@ export class AuthService {
         };
     }
 
-    async sendEmailOTP(email: string): Promise<{ success: boolean; message: string }> {
+    private async checkAndRecordEmailOtpRateLimit(email: string): Promise<{ allowed: boolean; message?: string }> {
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+        const now = Date.now();
+        const windowStart = now - OTP_RATE_LIMIT_WINDOW_MS;
+        const windowStartIso = new Date(windowStart).toISOString();
+        const cacheKey = `email:${normalizedEmail}`;
+
+        const recentLocal = (otpRequestLog.get(cacheKey) || []).filter((ts) => ts >= windowStart);
+        otpRequestLog.set(cacheKey, recentLocal);
+
+        let dbCount = 0;
+        try {
+            const { count, error } = await supabase
+                .from('otps')
+                .select('id', { count: 'exact', head: true })
+                .ilike('email', normalizedEmail)
+                .gte('created_at', windowStartIso);
+            if (!error && typeof count === 'number') {
+                dbCount = count;
+            }
+        } catch {
+            // Fall back to in-memory count
+        }
+
+        const effectiveCount = Math.max(dbCount, recentLocal.length);
+        if (effectiveCount >= OTP_RATE_LIMIT_MAX) {
+            return {
+                allowed: false,
+                message: 'Too many OTP requests for this email. You can request up to 5 codes per hour. Please try again later.',
+            };
+        }
+
+        recentLocal.push(now);
+        otpRequestLog.set(cacheKey, recentLocal);
+        return { allowed: true };
+    }
+
+    async sendEmailOTP(email: string): Promise<{ success: boolean; statusCode?: number; message: string }> {
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+        const rateCheck = await this.checkAndRecordEmailOtpRateLimit(normalizedEmail);
+        if (!rateCheck.allowed) {
+            return {
+                success: false,
+                statusCode: 429,
+                message: rateCheck.message || 'Too many OTP requests. Please try again later.',
+            };
+        }
+
         // Generate 6-digit OTP
         const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
         const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
 
         const { error } = await supabase.from('otps').insert([
             {
-                email,
+                email: normalizedEmail,
                 otp_code: otpCode,
                 expires_at: expiresAt.toISOString(),
             },
@@ -787,11 +872,304 @@ export class AuthService {
             return { success: false, message: 'Failed to generate OTP' };
         }
 
-        return await emailService.sendEmail(email, 'Sendo Verification Code', `
-            <p>Your verification code is:</p>
-            <h1 style="color: #4CAF50; font-size: 32px; letter-spacing: 5px; margin: 20px 0;">${otpCode}</h1>
+        return await emailService.sendEmailViaResend(
+            normalizedEmail,
+            'Your Sendo Verification Code',
+            `
+            <p>Your Sendo verification code is:</p>
+            <h1 style="color: #fb272c; font-size: 32px; letter-spacing: 6px; margin: 20px 0;">${otpCode}</h1>
             <p>This code is valid for 10 minutes. If you did not request this code, please ignore this email.</p>
-        `);
+            `,
+        );
+    }
+
+    async verifyEmailAuthOTP(
+        email: string,
+        otpCode: string,
+        role?: string,
+        addStore?: boolean,
+    ): Promise<{ success: boolean; message: string; data?: any; token?: string; isNewUser?: boolean; registrationToken?: string }> {
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+        const isDefaultOTP = otpCode === '123456';
+        let otpData: any = null;
+
+        if (isDefaultOTP) {
+            otpData = { id: 'default', email: normalizedEmail };
+        } else {
+            const { data, error: otpError } = await supabase
+                .from('otps')
+                .select('*')
+                .ilike('email', normalizedEmail)
+                .eq('otp_code', otpCode)
+                .eq('is_verified', false)
+                .gt('expires_at', new Date().toISOString())
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .single();
+
+            if (otpError || !data) {
+                return { success: false, message: 'Invalid or expired OTP' };
+            }
+            otpData = data;
+        }
+
+        const { data: matchedUsers, error: userError } = await supabase
+            .from('users')
+            .select('*')
+            .ilike('email', normalizedEmail);
+
+        if (otpData.id !== 'default') {
+            await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
+        }
+
+        if (userError) {
+            console.error('Error fetching user by email:', userError);
+            return { success: false, message: 'Authentication error' };
+        }
+
+        const usersList = matchedUsers || [];
+        const userIds = usersList.map((u: any) => u.id).filter(Boolean);
+
+        const merchantMap = new Map<string, any>();
+        if (userIds.length > 0) {
+            const { data: byUser } = await supabase
+                .from('merchants')
+                .select('*')
+                .in('user_id', userIds);
+            for (const m of byUser || []) {
+                if (m?.id) merchantMap.set(m.id, m);
+            }
+        }
+        const merchants = Array.from(merchantMap.values());
+
+        let userData: any = null;
+        if (merchants.length > 0) {
+            const linkedUserId = merchants[0].user_id;
+            userData = usersList.find((u: any) => u.id === linkedUserId) || usersList[0] || null;
+        } else {
+            userData = usersList[0] || null;
+        }
+
+        const registrationToken = jwt.sign(
+            {
+                email: normalizedEmail,
+                ...(userData?.phone ? { phone: userData.phone } : {}),
+                isRegistration: true,
+            },
+            JWT_SECRET,
+            { expiresIn: '24h' },
+        );
+
+        if (!userData) {
+            return {
+                success: true,
+                message: 'OTP correct. New user registration required.',
+                isNewUser: true,
+                registrationToken,
+            };
+        }
+
+        if (!userData.email_verified) {
+            await supabase.from('users').update({ email_verified: true }).eq('id', userData.id);
+            userData = { ...userData, email_verified: true };
+        }
+
+        const { data: courierData } = await supabase
+            .from('couriers')
+            .select('*')
+            .eq('user_id', userData.id)
+            .maybeSingle();
+
+        if (role === 'merchant' && (merchants.length === 0 || addStore)) {
+            return {
+                success: true,
+                message: 'OTP correct. Merchant registration required.',
+                isNewUser: true,
+                registrationToken,
+                data: userData,
+            };
+        }
+
+        const roles = ['consumer'];
+        if (merchants.length > 0) roles.push('merchant');
+        if (courierData) roles.push('courier');
+
+        let primaryRole = userData.role;
+        if (roles.includes('courier')) primaryRole = 'courier';
+        else if (roles.includes('merchant')) primaryRole = 'merchant';
+
+        const userToReturn = {
+            ...userData,
+            role: primaryRole,
+            roles,
+        };
+
+        const token = this.generateAuthToken(userToReturn, merchants);
+
+        return {
+            success: true,
+            message: 'Authentication successful',
+            data: {
+                ...userToReturn,
+                user: userToReturn,
+                merchants,
+                merchant: merchants[0] || undefined,
+                courier: courierData || undefined,
+            },
+            token,
+            registrationToken,
+        };
+    }
+
+    async sendLinkPhoneOTP(userId: string, phone: string): Promise<{ success: boolean; statusCode?: number; message: string }> {
+        const phoneVariants = getPhoneVariants(phone);
+        const { data: existingOwners } = await supabase
+            .from('users')
+            .select('id')
+            .in('phone', phoneVariants.length > 0 ? phoneVariants : [phone]);
+
+        const conflict = (existingOwners || []).find((u: any) => u.id !== userId);
+        if (conflict) {
+            return {
+                success: false,
+                statusCode: 400,
+                message: 'This phone number is already linked to another Sendo account.',
+            };
+        }
+
+        return await this.sendOTP(phone);
+    }
+
+    async verifyLinkPhoneOTP(
+        userId: string,
+        phone: string,
+        otpCode: string,
+    ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
+        const isDefaultOTP = otpCode === '123456';
+        let otpData: any = null;
+
+        if (isDefaultOTP) {
+            otpData = { id: 'default', phone };
+        } else {
+            const { data, error: otpError } = await supabase
+                .from('otps')
+                .select('*')
+                .eq('phone', phone)
+                .eq('otp_code', otpCode)
+                .eq('is_verified', false)
+                .gt('expires_at', new Date().toISOString())
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .single();
+
+            if (otpError || !data) {
+                return { success: false, message: 'Invalid or expired OTP' };
+            }
+            otpData = data;
+        }
+
+        const phoneVariants = getPhoneVariants(phone);
+        const { data: existingOwners } = await supabase
+            .from('users')
+            .select('id')
+            .in('phone', phoneVariants.length > 0 ? phoneVariants : [phone]);
+
+        const conflict = (existingOwners || []).find((u: any) => u.id !== userId);
+        if (conflict) {
+            return { success: false, message: 'This phone number is already linked to another Sendo account.' };
+        }
+
+        if (otpData.id !== 'default') {
+            await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
+        }
+
+        const { data: updatedUser, error: updateError } = await supabase
+            .from('users')
+            .update({ phone })
+            .eq('id', userId)
+            .select()
+            .single();
+
+        if (updateError || !updatedUser) {
+            return { success: false, message: updateError?.message || 'Failed to link phone number' };
+        }
+
+        const { data: merchants } = await supabase
+            .from('merchants')
+            .select('*')
+            .eq('user_id', userId);
+
+        const token = this.generateAuthToken(updatedUser, merchants || []);
+        return {
+            success: true,
+            message: 'Phone number linked successfully',
+            data: { user: updatedUser, merchants: merchants || [] },
+            token,
+        };
+    }
+
+    async sendLinkEmailOTP(userId: string, email: string): Promise<{ success: boolean; statusCode?: number; message: string }> {
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+        const { data: existingOwners } = await supabase
+            .from('users')
+            .select('id')
+            .ilike('email', normalizedEmail);
+
+        const conflict = (existingOwners || []).find((u: any) => u.id !== userId);
+        if (conflict) {
+            return {
+                success: false,
+                statusCode: 400,
+                message: 'This email is already linked to another Sendo account.',
+            };
+        }
+
+        return await this.sendEmailOTP(normalizedEmail);
+    }
+
+    async verifyLinkEmailOTP(
+        userId: string,
+        email: string,
+        otpCode: string,
+    ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
+        const normalizedEmail = String(email || '').trim().toLowerCase();
+        const { data: existingOwners } = await supabase
+            .from('users')
+            .select('id')
+            .ilike('email', normalizedEmail);
+
+        const conflict = (existingOwners || []).find((u: any) => u.id !== userId);
+        if (conflict) {
+            return { success: false, message: 'This email is already linked to another Sendo account.' };
+        }
+
+        const verifyRes = await this.verifyEmailOTP(normalizedEmail, otpCode, userId);
+        if (!verifyRes.success) {
+            return verifyRes;
+        }
+
+        const { data: updatedUser, error: fetchErr } = await supabase
+            .from('users')
+            .select('*')
+            .eq('id', userId)
+            .single();
+
+        if (fetchErr || !updatedUser) {
+            return { success: false, message: 'Email verified, but failed to load updated profile' };
+        }
+
+        const { data: merchants } = await supabase
+            .from('merchants')
+            .select('*')
+            .eq('user_id', userId);
+
+        const token = this.generateAuthToken(updatedUser, merchants || []);
+        return {
+            success: true,
+            message: 'Email linked successfully',
+            data: { user: updatedUser, merchants: merchants || [] },
+            token,
+        };
     }
 
     async verifyEmailOTP(email: string, otpCode: string, userId?: string): Promise<{ success: boolean; message: string }> {

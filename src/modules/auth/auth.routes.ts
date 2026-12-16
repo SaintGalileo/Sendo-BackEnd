@@ -9,6 +9,14 @@ router.post('/send-otp', authController.sendOTP);
 router.post('/phone/send-otp', authController.sendOTP); // Alias for Rider app
 router.post('/verify-otp', authController.verifyOTP);
 router.post('/phone/verify-otp', authController.verifyOTP); // Alias for Rider app
+router.post('/email/send-otp', authController.sendEmailOTP);
+router.post('/email/verify-otp', authController.verifyEmailAuthOTP);
+
+// Account linking (tie phone or email to an existing authenticated account)
+router.post('/link-phone/send-otp', authMiddleware, authController.sendLinkPhoneOTP);
+router.post('/link-phone/verify', authMiddleware, authController.verifyLinkPhoneOTP);
+router.post('/link-email/send-otp', authMiddleware, authController.sendLinkEmailOTP);
+router.post('/link-email/verify', authMiddleware, authController.verifyLinkEmailOTP);
 
 router.post('/register-consumer', authController.registerConsumer);
 router.post('/register-courier', authController.registerCourier);
