@@ -846,6 +846,10 @@ export class CourierService {
         if (error) throw new Error(error.message);
 
         const totalEarned = (data || []).reduce((sum, earn) => sum + Number(earn.amount || 0), 0);
+        const netEarnings = Number(totalEarned.toFixed(2));
+        const platformChargeRate = 0.1;
+        const platformCharge = Number((netEarnings * platformChargeRate).toFixed(2));
+        const grossProfit = Number((netEarnings - platformCharge).toFixed(2));
 
         let totalWithdrawn = 0;
         try {
@@ -861,8 +865,16 @@ export class CourierService {
             // Table may not exist yet before migration
         }
 
-        const currentBalance = Math.max(0, Number((totalEarned - totalWithdrawn).toFixed(2)));
-        return { totalEarned, totalWithdrawn, currentBalance };
+        const currentBalance = Math.max(0, Number((grossProfit - totalWithdrawn).toFixed(2)));
+        return {
+            totalEarned: netEarnings,
+            netEarnings,
+            platformChargeRate,
+            platformCharge,
+            grossProfit,
+            totalWithdrawn,
+            currentBalance,
+        };
     }
 
     async getEarningsHistory(userId: string, pagination: any) {
