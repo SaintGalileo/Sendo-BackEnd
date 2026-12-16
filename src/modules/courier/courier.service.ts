@@ -332,6 +332,9 @@ export class CourierService {
     // --- Jobs / Orders ---
     async getAvailableOrders(userId: string, coords?: { lat?: unknown; lng?: unknown }) {
         const profile = await this.getProfile(userId);
+        if (!profile.is_online) {
+            return [];
+        }
         const activeCount = await this.getActiveOrderCount(profile.id);
         if (activeCount >= MAX_ACTIVE_COURIER_ORDERS) {
             return [];
@@ -851,6 +854,20 @@ export class CourierService {
         const platformCharge = Number((netEarnings * platformChargeRate).toFixed(2));
         const grossProfit = Number((netEarnings - platformCharge).toFixed(2));
 
+        // Compute today's earnings in Africa/Lagos (WAT, UTC+1)
+        const lagosNow = new Date(Date.now() + 60 * 60 * 1000);
+        const todayKey = lagosNow.toISOString().slice(0, 10);
+        const todayNet = (data || []).reduce((sum, earn) => {
+            if (!earn?.created_at) return sum;
+            const earnLagos = new Date(new Date(earn.created_at).getTime() + 60 * 60 * 1000);
+            if (Number.isNaN(earnLagos.getTime())) return sum;
+            return earnLagos.toISOString().slice(0, 10) === todayKey
+                ? sum + Number(earn.amount || 0)
+                : sum;
+        }, 0);
+        const todayEarnings = Number((todayNet * (1 - platformChargeRate)).toFixed(2));
+        const todayNetEarnings = Number(todayNet.toFixed(2));
+
         let totalWithdrawn = 0;
         try {
             const { data: withdrawals, error: wErr } = await supabase
@@ -869,6 +886,8 @@ export class CourierService {
         return {
             totalEarned: netEarnings,
             netEarnings,
+            todayEarnings,
+            todayNetEarnings,
             platformChargeRate,
             platformCharge,
             grossProfit,
