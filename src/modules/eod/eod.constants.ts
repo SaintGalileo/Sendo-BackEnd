@@ -9,7 +9,8 @@ export type City = (typeof CITIES)[number];
 export const PULSE_ROLES = ['city_admin', 'engineer'] as const;
 export type PulseRole = (typeof PULSE_ROLES)[number];
 
-export const PRIORITY_STATUSES = ['not_started', 'in_progress', 'done'] as const;
+export const EMPLOYEE_PRIORITY_STATUSES = ['not_started', 'in_progress', 'pending_review', 'not_achieved'] as const;
+export const PRIORITY_STATUSES = [...EMPLOYEE_PRIORITY_STATUSES, 'done'] as const;
 export type PriorityStatus = (typeof PRIORITY_STATUSES)[number];
 
 export const WEEKLY_STATUSES = ['draft', 'submitted'] as const;
@@ -19,13 +20,13 @@ export type WeeklyStatus = (typeof WEEKLY_STATUSES)[number];
 export const TASK_STATUSES = ['done', 'in_progress', 'blocked'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
-/** Daily pulses are due at 8:00 PM West African Time on each Monday-Saturday reporting day. */
-export const PULSE_DUE_TIME = '20:00';
-/** Weekly reports are due Sunday 8:00 PM West African Time for the Monday-Saturday week. */
-export const WEEKLY_DUE_TIME = '20:00';
+/** A daily pulse is on time any time before 9:00 PM West African Time. */
+export const PULSE_DUE_TIME = '21:00';
+/** The weekly report is on time any time before 9:00 PM West African Time on Sunday. */
+export const WEEKLY_DUE_TIME = '21:00';
 /**
- * The 8:00 PM cutoff is a marker, not a lock. 20:00 to this time is on time. A first submission after
- * this time (until midnight) is accepted and labelled late. Mirrored by the guard triggers (migration 0013).
+ * Any submission before this time is on time, including morning and afternoon. A first submission after
+ * this time (until midnight) is accepted and labelled late. Mirrored by the guard triggers.
  */
 export const LATE_AFTER_TIME = '21:00';
 

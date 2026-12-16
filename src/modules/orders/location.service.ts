@@ -308,15 +308,16 @@ export class LocationService {
 
     /**
      * Two-leg delivery pricing. Full fee = pickup (courier→store) + dropoff (store→customer).
-     * Pickup uses live courier GPS when available; otherwise a flat fallback
-     * (`delivery_config.pickup_leg_flat_fee`, default ₦1000) — that flat amount is ONLY the
-     * pickup leg, never the whole delivery fee.
+     * Pickup uses live courier GPS when that point is known. The flat pickup amount
+     * (`delivery_config.pickup_leg_flat_fee`, default ₦1000) is only for a dashboard POS order,
+     * where the assigned courier has no live location. It is the pickup leg alone, never the
+     * whole delivery fee, and customer-app quotes leave it off.
      */
     async calculateTwoLegTrip(
         courierPoint: LatLng | null,
         merchantPoint: LatLng,
         customerPoint: LatLng,
-        options?: { useCache?: boolean; vehicleType?: string | null },
+        options?: { useCache?: boolean; vehicleType?: string | null; posPickupFlatFee?: boolean },
     ): Promise<TwoLegPricing> {
         await this.refreshPricing();
         let pickupRaw = 0;
@@ -333,7 +334,9 @@ export class LocationService {
             dropoffRaw = await this.calculateDistance(merchantPoint, customerPoint, options);
         }
 
-        const flatPickup = Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0);
+        const flatPickup = options?.posPickupFlatFee
+            ? Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0)
+            : 0;
         const dropoffFee = this.calculateDeliveryFee(dropoffRaw, { vehicleType: options?.vehicleType });
         const pickupFee = includesPickupLeg
             ? this.calculateDeliveryFee(pickupRaw, { vehicleType: options?.vehicleType })
@@ -355,7 +358,7 @@ export class LocationService {
             fee,
             courierEarning,
             includesPickupLeg,
-            usedPickupFlatFee: !includesPickupLeg,
+            usedPickupFlatFee: !includesPickupLeg && flatPickup > 0,
             pickupFlatFee: !includesPickupLeg ? flatPickup : 0,
         };
     }
@@ -364,14 +367,15 @@ export class LocationService {
      * One courier multi-store trip for POS carts spanning several merchants.
      * Order: closest store to the courier first, then remaining stores, then dropoff once.
      * Without courier GPS: visit farther-from-customer stores first and end at the closest
-     * (short final dropoff), with a single flat pickup into the first stop.
+     * (short final dropoff). A dashboard POS quote passes posPickupFlatFee so the first stop
+     * uses the flat pickup leg. Other quotes leave that leg at zero.
      * Fee = one pickup (flat or courier→first) + store→store hops + one last-store→customer dropoff.
      */
     async calculateMultiStoreTrip(
         courierPoint: LatLng | null,
         stores: MultiStoreStop[],
         customerPoint: LatLng,
-        options?: { useCache?: boolean; vehicleType?: string | null },
+        options?: { useCache?: boolean; vehicleType?: string | null; posPickupFlatFee?: boolean },
     ): Promise<MultiStorePricing> {
         await this.refreshPricing();
         if (!stores.length) {
@@ -415,7 +419,9 @@ export class LocationService {
 
         const first = orderedStores[0];
         const last = orderedStores[orderedStores.length - 1];
-        const flatPickup = Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0);
+        const flatPickup = options?.posPickupFlatFee
+            ? Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0)
+            : 0;
         const legs: MultiStoreLeg[] = [];
         const feeOpts = { vehicleType: options?.vehicleType };
 
@@ -492,7 +498,7 @@ export class LocationService {
         if (lastAlloc) lastAlloc.fee += dropoffFee;
 
         const totalDistanceKm = round2(pickupRaw + interStoreDistanceKm + dropoffRaw);
-        const usedPickupFlatFee = !includesPickupLeg;
+        const usedPickupFlatFee = !includesPickupLeg && flatPickup > 0;
         return {
             orderedStores,
             legs,

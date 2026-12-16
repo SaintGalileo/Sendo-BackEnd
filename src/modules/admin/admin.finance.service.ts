@@ -15,7 +15,6 @@ import {
     TEST_COURIER_IDS,
     TEST_MERCHANT_IDS,
 } from './admin.testAccounts';
-
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const num = (v: unknown) => Number(v || 0);
 
@@ -54,7 +53,7 @@ function summarizeWithdrawals(rows: WithdrawRow[]) {
 }
 
 export class AdminFinanceService {
-    /** Read-only vendor wallets: six metrics per merchant. */
+    /** Read-only merchant wallets: six metrics per merchant. */
     async getMerchantWallets(opts: {
         page?: number;
         limit?: number;
@@ -63,6 +62,7 @@ export class AdminFinanceService {
         city?: string;
         state?: string;
         module?: string;
+        nonzero?: boolean;
     }) {
         const { page, limit } = paginate(opts.page, opts.limit);
         const scopeIds = await merchantIdsForScope({
@@ -120,6 +120,20 @@ export class AdminFinanceService {
             withdrawalsBy.set(w.merchant_id, list);
         }
 
+        const debitHolds = new Map<string, number>();
+        if (allMerchants.length) {
+            const { data: debits } = await supabase
+                .from('balance_adjustments')
+                .select('party_id, amount')
+                .eq('party_type', 'merchant')
+                .eq('direction', 'debit')
+                .eq('status', 'pending')
+                .in('party_id', allMerchants.map((m: any) => m.id));
+            for (const row of (debits || []) as { party_id: string; amount: unknown }[]) {
+                debitHolds.set(row.party_id, round2((debitHolds.get(row.party_id) || 0) + num(row.amount)));
+            }
+        }
+
         const fullRows = allMerchants.map((m: any) => {
             const e = earningsBy.get(m.id);
             const w = walletBy.get(m.user_id);
@@ -135,7 +149,7 @@ export class AdminFinanceService {
                     ? { bank_name: w.bank_name, account_number: w.account_number, account_name: w.account_name }
                     : null,
                 total_earned: round2(num(e?.total_earnings)),
-                available_balance: round2(num(e?.current_balance)),
+                available_balance: round2(Math.max(0, num(e?.current_balance) - sum.pending - num(debitHolds.get(m.id)))),
                 pending_withdrawals: sum.pending,
                 total_withdrawn: sum.withdrawn,
                 withdrawal_requests: (withdrawalsBy.get(m.id) || []).length,
@@ -143,7 +157,10 @@ export class AdminFinanceService {
             };
         });
 
-        const liveRows = fullRows.filter((r) => !r.is_test);
+        const visible = opts.nonzero
+            ? fullRows.filter((r) => r.available_balance !== 0 || r.pending_withdrawals !== 0)
+            : fullRows;
+        const liveRows = visible.filter((r) => !r.is_test);
         const summary = {
             totalCount: liveRows.length,
             totalEarned: round2(liveRows.reduce((s, r) => s + r.total_earned, 0)),
@@ -152,7 +169,7 @@ export class AdminFinanceService {
             totalWithdrawn: round2(liveRows.reduce((s, r) => s + r.total_withdrawn, 0)),
         };
 
-        const paged = paginateArray(fullRows, page, limit);
+        const paged = paginateArray(visible, page, limit);
         return {
             success: true,
             data: paged.items,
@@ -161,8 +178,8 @@ export class AdminFinanceService {
         };
     }
 
-    /** Read-only rider wallets: six metrics per courier. Balance = earnings minus approved or paid withdrawals. */
-    async getCourierWallets(opts: { page?: number; limit?: number; search?: string }) {
+    /** Read-only courier wallets. Available balance subtracts approved, paid, and pending withdrawals. */
+    async getCourierWallets(opts: { page?: number; limit?: number; search?: string; nonzero?: boolean }) {
         const { page, limit } = paginate(opts.page, opts.limit);
 
         const { data: couriers, error } = await supabase
@@ -193,19 +210,30 @@ export class AdminFinanceService {
             };
         }
 
-        const [earningsRes, withdrawalsRes, walletsRes] = await Promise.all([
-            supabase.from('courier_earnings').select('courier_id, amount').in('courier_id', ids),
+        const [earningsRes, withdrawalsRes, walletsRes, debitRes] = await Promise.all([
+            supabase.from('courier_earnings').select('courier_id, amount, method').in('courier_id', ids),
             supabase.from('courier_withdrawal_requests').select('courier_id, amount, status, created_at, updated_at, paid_at').in('courier_id', ids),
             userIds.length
                 ? supabase.from('wallets').select('user_id, bank_name, account_number, account_name').in('user_id', userIds)
                 : Promise.resolve({ data: [] as any[] }),
+            supabase
+                .from('balance_adjustments')
+                .select('party_id, amount')
+                .eq('party_type', 'courier')
+                .eq('direction', 'debit')
+                .eq('status', 'pending')
+                .in('party_id', ids),
         ]);
 
+        const debitHolds = new Map<string, number>();
+        for (const row of (debitRes.data || []) as { party_id: string; amount: unknown }[]) {
+            debitHolds.set(row.party_id, round2((debitHolds.get(row.party_id) || 0) + num(row.amount)));
+        }
         const earnedBy = new Map<string, { total: number; trips: number }>();
         for (const e of (earningsRes.data || []) as any[]) {
             const cur = earnedBy.get(e.courier_id) || { total: 0, trips: 0 };
             cur.total += num(e.amount);
-            cur.trips += 1;
+            if (e.method !== 'balance_adjustment') cur.trips += 1;
             earnedBy.set(e.courier_id, cur);
         }
         const walletBy = new Map<string, any>((walletsRes.data || []).map((w: any) => [w.user_id, w]));
@@ -231,7 +259,7 @@ export class AdminFinanceService {
                     ? { bank_name: w.bank_name, account_number: w.account_number, account_name: w.account_name }
                     : null,
                 total_earned: round2(earned.total),
-                available_balance: round2(Math.max(0, earned.total - sum.withdrawn)),
+                available_balance: round2(Math.max(0, earned.total - sum.withdrawn - sum.pending - num(debitHolds.get(c.id)))),
                 pending_withdrawals: sum.pending,
                 total_withdrawn: sum.withdrawn,
                 trips_paid: earned.trips,
@@ -239,7 +267,10 @@ export class AdminFinanceService {
             };
         });
 
-        const liveRows = fullRows.filter((r) => !r.is_test);
+        const visible = opts.nonzero
+            ? fullRows.filter((r) => r.available_balance !== 0 || r.pending_withdrawals !== 0)
+            : fullRows;
+        const liveRows = visible.filter((r) => !r.is_test);
         const summary = {
             totalCount: liveRows.length,
             totalEarned: round2(liveRows.reduce((s, r) => s + r.total_earned, 0)),
@@ -248,7 +279,7 @@ export class AdminFinanceService {
             totalWithdrawn: round2(liveRows.reduce((s, r) => s + r.total_withdrawn, 0)),
         };
 
-        const paged = paginateArray(fullRows, page, limit);
+        const paged = paginateArray(visible, page, limit);
         return {
             success: true,
             data: paged.items,

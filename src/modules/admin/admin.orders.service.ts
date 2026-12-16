@@ -465,7 +465,7 @@ export class AdminOrdersService {
             }
 
             let courierPoint: { lat: number; lng: number } | null = null;
-            let resolvedCourierId: string | null = input.courier_id ? String(input.courier_id) : null;
+            const resolvedCourierId = input.courier_id ? String(input.courier_id) : null;
             if (input.courier_id) {
                 const { data: loc } = await supabase
                     .from('courier_locations')
@@ -474,30 +474,14 @@ export class AdminOrdersService {
                     .maybeSingle();
                 courierPoint = parseLatLng(loc?.lat, loc?.lng);
             }
-            // Prefer a live courier near the store cluster so route starts at the closest store to them.
-            if (!courierPoint && stores.length) {
-                const center = {
-                    lat: stores.reduce((sum, s) => sum + s.point.lat, 0) / stores.length,
-                    lng: stores.reduce((sum, s) => sum + s.point.lng, 0) / stores.length,
-                };
-                try {
-                    const ranked = await locationService.rankEligibleCouriersForMerchant(center, {
-                        limit: 1,
-                    });
-                    const best = ranked?.[0];
-                    if (best?.location) {
-                        courierPoint = best.location;
-                        resolvedCourierId = best.courierId || resolvedCourierId;
-                    }
-                } catch {
-                    // Flat pickup fallback still works without live courier GPS.
-                }
-            }
+            // A POS order usually has no assigned courier yet, so their live location is unknown.
+            // Do not borrow a nearby courier's GPS. The pickup leg is the flat POS amount instead.
 
             const trip = await locationService.calculateMultiStoreTrip(
                 courierPoint,
                 stores,
                 customerPoint,
+                { posPickupFlatFee: true },
             );
             const first = trip.orderedStores[0];
             return {

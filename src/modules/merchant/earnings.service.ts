@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { spendableForParty } from '../payments/withdrawalHolds';
 
 export class MerchantEarningsService {
     async getOrCreateEarnings(merchantId: string) {
@@ -69,19 +70,29 @@ export class MerchantEarningsService {
     }
 
     async getHistory(merchantId: string) {
-        // We could also have a 'merchant_transactions' table for more detail
-        // For now, return the current state
-        return this.getOrCreateEarnings(merchantId);
+        return this.getEarnings(merchantId);
     }
 
     async getEarnings(merchantId: string) {
         const earnings = await this.getOrCreateEarnings(merchantId);
+        const stored = Number(earnings.current_balance || 0);
+        const held = await spendableForParty({
+            table: 'withdrawal_requests',
+            column: 'merchant_id',
+            id: merchantId,
+            partyType: 'merchant',
+            storedBalance: stored,
+        });
         return {
-            totalEarnings: Number(earnings.total_earnings || 0),
-            currentBalance: Number(earnings.current_balance || 0),
-            total_earnings: Number(earnings.total_earnings || 0),
-            current_balance: Number(earnings.current_balance || 0),
             ...earnings,
+            totalEarnings: Number(earnings.total_earnings || 0),
+            total_earnings: Number(earnings.total_earnings || 0),
+            storedBalance: stored,
+            stored_balance: stored,
+            currentBalance: held.spendable,
+            current_balance: held.spendable,
+            pendingWithdrawals: held.pendingWithdrawals,
+            pending_withdrawals: held.pendingWithdrawals,
         };
     }
 }

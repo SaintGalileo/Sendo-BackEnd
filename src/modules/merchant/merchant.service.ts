@@ -8,6 +8,9 @@ import { bankChangeService } from '../admin/bankChange.service';
 import { kycService } from '../admin/kyc.service';
 import { OrderStatus } from '../../common/constants/orderStatus';
 import type { MerchantType } from '../admin/moduleMerchantTypes';
+import { assertCanRequestWithdrawal } from '../../common/utils/withdrawalHold';
+import { listWithdrawalSlotRows, pendingDebitAdjustmentTotal } from '../payments/withdrawalHolds';
+import { resolveTimezone } from '../../common/utils/lagosTime';
 
 const socketService = SocketService.getInstance();
 const emailService = new EmailService();
@@ -746,6 +749,22 @@ export class MerchantOnboardingService {
         };
     }
 
+    private async assertWithdrawalAllowed(merchantId: string, timeZone: string | null | undefined, amount: number) {
+        const earnings = await earningsService.getOrCreateEarnings(merchantId);
+        const stored = Number(earnings.current_balance || 0);
+        const [rows, pendingDebitAdjustments] = await Promise.all([
+            listWithdrawalSlotRows('withdrawal_requests', 'merchant_id', merchantId),
+            pendingDebitAdjustmentTotal('merchant', merchantId),
+        ]);
+        assertCanRequestWithdrawal({
+            amount,
+            storedBalance: stored,
+            rows,
+            pendingDebitAdjustments,
+            timeZone: resolveTimezone(timeZone),
+        });
+    }
+
     // --- Payout Withdrawals ---
     async initiateWithdrawal(merchantId: string, userId: string, amount: number) {
         const { data: store, error: storeError } = await supabase
@@ -765,12 +784,7 @@ export class MerchantOnboardingService {
             throw new Error('No payout bank account configured. Please add your payout account first.');
         }
 
-        const earningsRes = await earningsService.getEarnings(merchantId);
-        const availableBalance = earningsRes.currentBalance || 0;
-
-        if (amount > availableBalance) {
-            throw new Error(`Insufficient wallet balance. Available balance: ₦${availableBalance.toLocaleString()}`);
-        }
+        await this.assertWithdrawalAllowed(merchantId, store.timezone, amount);
 
         const { data: user } = await supabase.from('users').select('email, phone, first_name').eq('id', userId).single();
         const targetEmail = user?.email || store.contact_email;
@@ -875,6 +889,8 @@ export class MerchantOnboardingService {
             throw new Error('Invalid or expired verification OTP code. Please check and try again.');
         }
 
+        await this.assertWithdrawalAllowed(merchantId, store?.timezone, amount);
+
         const accountNumber = store?.account_number || store?.payout_account?.account_number || '';
         const bankCode = store?.bank_code || store?.payout_account?.bank_code || '';
         const bankName = store?.bank_name || store?.payout_account?.bank_name || 'Bank';
@@ -898,6 +914,9 @@ export class MerchantOnboardingService {
 
         if (error) {
             console.error('[confirmWithdrawal] Error inserting withdrawal:', error.message);
+            if (error.code === '23505') {
+                throw new Error('You already have a withdrawal waiting for approval. Wait until it is paid or rejected before requesting another.');
+            }
             throw new Error(error.message);
         }
 

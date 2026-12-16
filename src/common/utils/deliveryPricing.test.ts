@@ -32,13 +32,16 @@ describe('sanitizePricingConfig', () => {
             minFee: 500,
             maxFee: 10000,
             courierShare: 0.75,
+            // Dashboard POS only: the assigned courier has no live location, so the
+            // pickup leg is this flat amount. Customer-app quotes do not add it.
+            pickupLegFlatFee: 1000,
         });
     });
     it('falls back for zero, negative or missing values', () => {
         const cfg = sanitizePricingConfig({ base_fee: 0, per_km_charge: -5, courier_commission_percent: 0 });
         expect(cfg.baseFee).toBe(1000);
         expect(cfg.perKmCharge).toBe(200);
-        expect(cfg.courierShare).toBe(0.8);
+        expect(cfg.courierShare).toBe(0.9);
         expect(sanitizePricingConfig(null)).toEqual(DEFAULT_PRICING);
     });
     it('drops a maximum that is below the minimum', () => {

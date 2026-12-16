@@ -431,10 +431,13 @@ eodRouter.patch(
     const ctx = getEod(res);
     const id = validateWith<string>(guidParam, paramOf(req, 'id'));
     if (!id.ok) return invalid(res, id.errors);
-    const body = validateWith<{ status: 'not_started' | 'in_progress' | 'done' }>(priorityStatusSchema, req.body);
+    const body = validateWith<{ status: 'not_started' | 'in_progress' | 'pending_review' | 'not_achieved'; miss_reason?: string }>(
+      priorityStatusSchema,
+      req.body,
+    );
     if (!body.ok) return invalid(res, body.errors);
 
-    const updated = await updateOwnPriorityStatus(ctx.client, id.value, body.value.status);
+    const updated = await updateOwnPriorityStatus(ctx.client, id.value, body.value.status, body.value.miss_reason);
     res.json({ success: true, data: updated });
   }),
 );
