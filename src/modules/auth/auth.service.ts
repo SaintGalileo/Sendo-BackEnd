@@ -582,7 +582,9 @@ export class AuthService {
         allowAdditionalStore = false,
     ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
-        if (!decoded?.phone) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
+        if (!decoded || (!decoded.phone && !decoded.email)) {
+            return { success: false, message: 'Invalid registration token. Please verify your phone number or email again.' };
+        }
 
         // Build the resolved categories array from either the new `categories` field or the legacy `merchantType`.
         let resolvedCategories: string[] = [];
