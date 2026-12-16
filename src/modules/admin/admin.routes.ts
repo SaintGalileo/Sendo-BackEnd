@@ -244,8 +244,6 @@ router.put('/transactions/courier/withdrawals/:id/status', transactionsCtrl.upda
 router.get('/transactions/store-disbursements', transactionsCtrl.getStoreDisbursements);
 router.get('/transactions/courier-disbursements', transactionsCtrl.getCourierDisbursements);
 router.get('/transactions/disbursements/:id', transactionsCtrl.getDisbursementById);
-router.get('/transactions/courier/earnings', transactionsCtrl.getCourierEarnings);
-router.post('/transactions/courier/earnings', transactionsCtrl.createCourierEarning);
 router.get('/transactions/reports/day-wise', transactionsCtrl.getDayWiseReport);
 router.get('/transactions/reports/item-wise', transactionsCtrl.getItemWiseReport);
 router.get('/transactions/reports/store-wise', transactionsCtrl.getStoreWiseReport);
