@@ -1,8 +1,12 @@
 /**
  * Who must sign off a payout. Pure rules, no I/O, so they can be tested alone.
  *
- * - The payee's state has a city admin: one approver is a super admin and the other is that state's city admin.
- * - The payee's state has no city admin, or the state is unknown: two different super admins.
+ * A valid pair is either of these, and nothing else:
+ * - Two different super admins, whether or not a city admin is assigned.
+ * - One super admin and the city admin for the payee's state, when that state has one.
+ *
+ * Two city admins, a plain admin, or the same person twice are blocked. A state with no
+ * city admin, or an unknown state, still needs two super admins.
  */
 
 export type Approver = {
@@ -71,12 +75,20 @@ export function checkSignoff(input: SignoffInput): SignoffResult {
         return { ok: false, message: `${label} has no city admin, so two super admins must approve this payout.` };
     }
 
-    if ((fSuper && aCity) || (aSuper && fCity)) return { ok: true };
-    if (fSuper && !aCity) {
-        return { ok: false, message: `A super admin has approved. The city admin for ${label} must give the second approval.` };
+    const bothSuper = fSuper && aSuper;
+    const superAndCity = (fSuper && aCity) || (aSuper && fCity);
+    if (bothSuper || superAndCity) return { ok: true };
+    if (fSuper && !aSuper && !aCity) {
+        return {
+            ok: false,
+            message: `A super admin has approved. Another super admin, or the city admin for ${label}, must give the second approval.`,
+        };
     }
     if (fCity && !aSuper) {
         return { ok: false, message: `The city admin for ${label} has approved. A super admin must give the second approval.` };
     }
-    return { ok: false, message: `This payout needs one super admin and the city admin for ${label}.` };
+    return {
+        ok: false,
+        message: `This payout needs two super admins, or one super admin and the city admin for ${label}.`,
+    };
 }

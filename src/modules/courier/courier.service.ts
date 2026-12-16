@@ -9,6 +9,9 @@ import { EmailService } from '../notifications/email.service';
 import { locationService, LatLng, parseLatLng } from '../orders/location.service';
 import { orderSettlementService } from '../orders/settlement.service';
 import { haversineDistanceKm } from '../../common/utils/geo.util';
+import { assertCanRequestWithdrawal, sumPendingWithdrawals, spendableBalance } from '../../common/utils/withdrawalHold';
+import { listWithdrawalSlotRows, pendingDebitAdjustmentTotal } from '../payments/withdrawalHolds';
+import { LAGOS_TIMEZONE } from '../../common/utils/lagosTime';
 
 type DeliveryBucket = 'ongoing' | 'completed' | 'cancelled';
 type CourierDeliveryOrder = Record<string, any>;
@@ -770,23 +773,34 @@ export class CourierService {
         if (error) throw new Error(error.message);
 
         const totalEarned = (data || []).reduce((sum, earn) => sum + Number(earn.amount || 0), 0);
+        const rows = await listWithdrawalSlotRows('courier_withdrawal_requests', 'courier_id', profile.id);
+        const totalWithdrawn = rows
+            .filter((row) => ['approved', 'paid'].includes(String(row.status || '').toLowerCase()))
+            .reduce((sum, row) => sum + Number(row.amount || 0), 0);
+        const stored = Math.max(0, Number((totalEarned - totalWithdrawn).toFixed(2)));
+        const pendingWithdrawals = sumPendingWithdrawals(rows);
+        const pendingDebits = await pendingDebitAdjustmentTotal('courier', profile.id);
+        const currentBalance = spendableBalance(stored, pendingWithdrawals, pendingDebits);
+        return { totalEarned, totalWithdrawn: Number(totalWithdrawn.toFixed(2)), currentBalance, pendingWithdrawals, storedBalance: stored };
+    }
 
-        let totalWithdrawn = 0;
-        try {
-            const { data: withdrawals, error: wErr } = await supabase
-                .from('courier_withdrawal_requests')
-                .select('amount, status')
-                .eq('courier_id', profile.id)
-                .in('status', ['approved', 'paid']);
-            if (!wErr && Array.isArray(withdrawals)) {
-                totalWithdrawn = withdrawals.reduce((sum, w) => sum + Number(w.amount || 0), 0);
-            }
-        } catch {
-            // Table may not exist yet before migration
-        }
-
-        const currentBalance = Math.max(0, Number((totalEarned - totalWithdrawn).toFixed(2)));
-        return { totalEarned, totalWithdrawn, currentBalance };
+    private async assertWithdrawalAllowed(userId: string, amount: number) {
+        const profile = await this.getProfile(userId);
+        const { data, error } = await supabase.from('courier_earnings').select('amount').eq('courier_id', profile.id);
+        if (error) throw new Error(error.message);
+        const totalEarned = (data || []).reduce((sum, earn) => sum + Number(earn.amount || 0), 0);
+        const rows = await listWithdrawalSlotRows('courier_withdrawal_requests', 'courier_id', profile.id);
+        const withdrawn = rows
+            .filter((row) => ['approved', 'paid'].includes(String(row.status || '').toLowerCase()))
+            .reduce((sum, row) => sum + Number(row.amount || 0), 0);
+        const pendingDebits = await pendingDebitAdjustmentTotal('courier', profile.id);
+        assertCanRequestWithdrawal({
+            amount,
+            storedBalance: Math.max(0, totalEarned - withdrawn),
+            rows,
+            pendingDebitAdjustments: pendingDebits,
+            timeZone: LAGOS_TIMEZONE,
+        });
     }
 
     async getEarningsHistory(userId: string, pagination: any) {
@@ -842,10 +856,7 @@ export class CourierService {
             throw new Error('No payout bank account configured. Please add your payout account first.');
         }
 
-        const earnings = await this.getEarnings(userId);
-        if (amount > earnings.currentBalance) {
-            throw new Error(`Insufficient balance. Available balance: ₦${earnings.currentBalance.toLocaleString()}`);
-        }
+        await this.assertWithdrawalAllowed(userId, amount);
 
         const { data: user } = await supabase
             .from('users')
@@ -942,6 +953,8 @@ export class CourierService {
             throw new Error('Invalid or expired verification OTP code. Please check and try again.');
         }
 
+        await this.assertWithdrawalAllowed(userId, amount);
+
         const accountNumber = profile?.account_number || profile?.payout_account?.account_number || '';
         const bankCode = profile?.bank_code || profile?.payout_account?.bank_code || '';
         const bankName = profile?.bank_name || profile?.payout_account?.bank_name || 'Bank';
@@ -963,7 +976,12 @@ export class CourierService {
             .select()
             .single();
 
-        if (error) throw new Error(error.message);
+        if (error) {
+            if (error.code === '23505') {
+                throw new Error('You already have a withdrawal waiting for approval. Wait until it is paid or rejected before requesting another.');
+            }
+            throw new Error(error.message);
+        }
 
         try {
             await supabase.from('otps').update({ is_verified: true }).eq('id', latestOtp.id);

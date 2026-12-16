@@ -126,6 +126,28 @@ export async function setWeeklyGmNote(
   return data as WeeklyReport;
 }
 
+/** A submitted weekly report needs every published target marked done for review or not achieved. */
+async function assertWeeklyTargetsClosed(client: SupabaseClient, userId: string, weekStart: string): Promise<void> {
+  const { data, error } = await client
+    .from('gm_priorities')
+    .select('title, status, miss_reason')
+    .eq('assignee_user_id', userId)
+    .eq('week_start_date', weekStart)
+    .eq('is_published', true);
+  if (error) throw toEodError(error);
+  const open = ((data ?? []) as Array<{ title: string; status: string; miss_reason: string | null }>).filter((row) => {
+    if (row.status === 'pending_review' || row.status === 'done') return false;
+    if (row.status === 'not_achieved' && (row.miss_reason ?? '').trim().length >= 3) return false;
+    return true;
+  });
+  if (open.length === 0) return;
+  const titles = open.map((row) => row.title).join(', ');
+  throw new EodHttpError(
+    422,
+    `Before you submit, mark each target done for review or say why it could not be achieved: ${titles}.`,
+  );
+}
+
 /**
  * Inserts the first version, or updates with an optimistic-lock check on `version`. A stale
  * version (someone else saved first) returns 409 rather than overwriting their changes.
@@ -148,6 +170,9 @@ export async function saveOwnWeeklyReport(
   }
 
   const fields = stripUnsetWeeklyFields(args.fields);
+  if (fields.status === 'submitted') {
+    await assertWeeklyTargetsClosed(client, args.userId, args.weekStart);
+  }
 
   if (!existing) {
     const { data, error } = await client

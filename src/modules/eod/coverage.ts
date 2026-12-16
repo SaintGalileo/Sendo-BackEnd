@@ -1,8 +1,8 @@
 /**
  * Pure coverage rules for pulses, weekly reports and priorities.
  *
- * Key rule: a missing record is "missing", never a zero submission. The 8:00 PM West African Time cutoff is a marker,
- * not a lock: today is "due" until 21:00 and "overdue" from 21:00 to midnight (still accepted, and labelled
+ * Key rule: a missing record is "missing", never a zero submission. Any submission before 9:00 PM West African
+ * Time is on time. Today is "due" until 21:00 and "overdue" from 21:00 to midnight (still accepted, and labelled
  * late when submitted). A day with nothing submitted is "missing" only once it is over.
  */
 import { EARLIEST_REPORT_DATE, PriorityStatus } from './eod.constants';

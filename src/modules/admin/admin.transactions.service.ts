@@ -10,6 +10,7 @@ import { recordLedgerEntry } from './ledger.service';
 import { payoutService } from './payout.service';
 import { cityAdminService } from './cityAdmin.service';
 import { payoutsEnabled } from '../../common/utils/payout';
+import { pendingDebitAdjustmentTotal } from '../payments/withdrawalHolds';
 import {
     fetchRentalProviderWiseReport,
     fetchRentalProviderWiseTaxesReport,
@@ -717,7 +718,7 @@ export class AdminTransactionsService {
             return fail(decision.message, { statusCode: decision.code === 'self_approval' ? 403 : 400 });
         }
 
-        // Payouts need a super admin and the city admin for the payee's state, as two different people.
+        // Two different super admins, or one super admin and the city admin for the payee's state.
         const signoff = await cityAdminService.checkWithdrawalSignoff(
             kind,
             existing,
@@ -741,7 +742,7 @@ export class AdminTransactionsService {
             await audit('First approval', { first_approved_by: actor.id }, 'First approval recorded');
             return {
                 success: true,
-                message: 'First approval recorded. A different finance approver must give the second approval before funds are released.',
+                message: 'First approval recorded. Another super admin, or the city admin for this payee, must give the second approval before funds are released.',
                 awaitingSecondApproval: true,
                 data,
             };
@@ -761,7 +762,8 @@ export class AdminTransactionsService {
             ]);
             const totalEarned = (earnRows || []).reduce((s, r: any) => s + Number(r.amount || 0), 0);
             const totalWithdrawn = (paidRows || []).reduce((s, r: any) => s + Number(r.amount || 0), 0);
-            const available = Math.max(0, totalEarned - totalWithdrawn);
+            const pendingDebits = await pendingDebitAdjustmentTotal('courier', existing.courier_id);
+            const available = Math.max(0, totalEarned - totalWithdrawn - pendingDebits);
             if (available < amount) {
                 return fail(
                     `Insufficient courier balance (available: ₦${available.toLocaleString()}, requested: ₦${amount.toLocaleString()})`,
@@ -783,6 +785,14 @@ export class AdminTransactionsService {
 
         if (kind === 'store' && existing.merchant_id) {
             try {
+                const pendingDebits = await pendingDebitAdjustmentTotal('merchant', existing.merchant_id);
+                const earnings = await new MerchantEarningsService().getOrCreateEarnings(existing.merchant_id);
+                const stored = Number(earnings.current_balance || 0);
+                if (stored - pendingDebits < amount) {
+                    throw new Error(
+                        `Insufficient merchant balance after pending adjustments (available: ₦${Math.max(0, stored - pendingDebits).toLocaleString()}, requested: ₦${amount.toLocaleString()})`,
+                    );
+                }
                 await new MerchantEarningsService().debitBalance(existing.merchant_id, amount);
             } catch (debitErr: any) {
                 // Undo the claim so the request can be retried once the balance is sorted out.

@@ -33,10 +33,8 @@ describe('state with a city admin', () => {
         expect(checkSignoff({ ...uyo, first: superAdmin, approver: blessing }).ok).toBe(true);
         expect(checkSignoff({ ...calabar, first: margaret, approver: superAdmin }).ok).toBe(true);
     });
-    it('rejects two super admins', () => {
-        const r = checkSignoff({ ...uyo, first: superAdmin, approver: otherSuper });
-        expect(r.ok).toBe(false);
-        if (!r.ok) expect(r.message).toContain('city admin');
+    it('accepts two super admins even when a city admin is assigned', () => {
+        expect(checkSignoff({ ...uyo, first: superAdmin, approver: otherSuper }).ok).toBe(true);
     });
     it('rejects the wrong state city admin as second approver', () => {
         expect(checkSignoff({ ...uyo, first: superAdmin, approver: margaret }).ok).toBe(false);

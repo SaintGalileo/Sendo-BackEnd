@@ -7,8 +7,8 @@ type Result = { success: boolean; message?: string; data?: any; statusCode?: num
 const fullName = (u: any) => [u?.first_name, u?.last_name].filter(Boolean).join(' ').trim() || u?.email || 'Unknown';
 
 /**
- * City admins are the admins on the ground in each state. A payout needs a super admin and the city admin for the
- * payee's state to sign off together (see citySignoff.ts for the exact rule).
+ * City admins are the admins on the ground in each state. A payout is signed by two super admins, or by one
+ * super admin and the city admin for the payee's state (see citySignoff.ts).
  */
 export class CityAdminService {
     async list(): Promise<Result> {

@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { AdminFinanceService } from './admin.finance.service';
+import { balanceAdjustmentService } from './balanceAdjustment.service';
 import { AuthRequest } from '../../common/middleware/auth.middleware';
 import { requireCudAudit } from './admin.audit';
 
@@ -20,14 +21,52 @@ export class AdminFinanceController {
             city: filters.city,
             state: filters.state,
             module: filters.module,
+            nonzero: req.query.nonzero === '1',
         });
         return res.status(result.success ? 200 : 500).json(result);
     }
 
     async courierWallets(req: Request, res: Response) {
-        const { page, limit, search } = req.query;
-        const result = await service.getCourierWallets({ page: toNum(page), limit: toNum(limit), search: search as string });
+        const { page, limit, search, nonzero } = req.query;
+        const result = await service.getCourierWallets({
+            page: toNum(page),
+            limit: toNum(limit),
+            search: search as string,
+            nonzero: nonzero === '1',
+        });
         return res.status(result.success ? 200 : 500).json(result);
+    }
+
+    async listAdjustments(_req: Request, res: Response) {
+        const result = await balanceAdjustmentService.listPending();
+        return res.status(result.success ? 200 : result.statusCode || 500).json(result);
+    }
+
+    async createAdjustment(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const result = await balanceAdjustmentService.create({
+            partyType: req.body?.party_type,
+            partyId: String(req.body?.party_id || ''),
+            direction: req.body?.direction,
+            amount: Number(req.body?.amount),
+            reason: audit.reason,
+        }, { actor: audit.actor, reason: audit.reason });
+        return res.status(result.success ? 200 : result.statusCode || 400).json(result);
+    }
+
+    async approveAdjustment(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const result = await balanceAdjustmentService.approve(String(req.params.id || ''), { actor: audit.actor, reason: audit.reason });
+        return res.status(result.success ? 200 : result.statusCode || 400).json(result);
+    }
+
+    async rejectAdjustment(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const result = await balanceAdjustmentService.reject(String(req.params.id || ''), { actor: audit.actor, reason: audit.reason });
+        return res.status(result.success ? 200 : result.statusCode || 400).json(result);
     }
 
     async fundsOverview(_req: Request, res: Response) {

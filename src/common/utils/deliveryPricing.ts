@@ -6,7 +6,11 @@ export type PricingConfig = {
     maxFee: number | null;
     /** Courier's share of the fee, 0 to 1. */
     courierShare: number;
-    /** Flat ₦ for courier→store when live courier GPS is unavailable. */
+    /**
+     * Flat ₦ for the courier→store leg on a dashboard POS order.
+     * A POS order has no live location for the courier who will be assigned, so this is not
+     * taken from GPS and is not added to customer-app delivery quotes.
+     */
     pickupLegFlatFee: number;
 };
 
@@ -19,7 +23,7 @@ export const DEFAULT_PRICING: PricingConfig = {
     perKmCharge: 200,
     minFee: 0,
     maxFee: null,
-    courierShare: 0.8,
+    courierShare: 0.9,
     pickupLegFlatFee: 1000,
 };
 

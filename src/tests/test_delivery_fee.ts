@@ -7,9 +7,9 @@ dotenv.config();
 async function testDistance() {
     // 1. Single-leg fee & courier earning assertions
     assert.strictEqual(locationService.calculateDeliveryFee(2.5), 1000, '<= 3km should be ₦1,000');
-    assert.strictEqual(locationService.calculateCourierEarning(1000), 800, '80% of ₦1,000 should be ₦800');
+    assert.strictEqual(locationService.calculateCourierEarning(1000), 900, '90% of ₦1,000 should be ₦900');
     assert.strictEqual(locationService.calculateDeliveryFee(7), 1800, '7km should be ₦1,800');
-    assert.strictEqual(locationService.calculateCourierEarning(1800), 1440, '80% of ₦1,800 should be ₦1,440');
+    assert.strictEqual(locationService.calculateCourierEarning(1800), 1620, '90% of ₦1,800 should be ₦1,620');
 
     // 2. Two-leg trip (courier -> merchant -> customer in Lagos)
     const courier = { lat: 6.4969, lng: 3.3553 }; // Surulere
@@ -30,11 +30,11 @@ async function testDistance() {
     assert.ok(twoLeg.fee >= 1000, 'Fee should be at least ₦1,000');
     assert.strictEqual(
         twoLeg.courierEarning,
-        Math.round(twoLeg.fee * 0.8 * 100) / 100,
-        'Courier earning should be 80% of total fee',
+        Math.round(twoLeg.fee * 0.9 * 100) / 100,
+        'Courier earning should be 90% of total fee',
     );
 
-    // 3. Null courier location fallback (merchant -> customer only)
+    // 3. Null courier location on a customer quote is dropoff only (no POS flat pickup)
     const singleLeg = await locationService.calculateTwoLegTrip(null, merchant, consumer);
     console.log('- Null Courier Fallback Result:', singleLeg);
 

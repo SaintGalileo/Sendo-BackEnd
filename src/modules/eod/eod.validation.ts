@@ -18,6 +18,7 @@ import {
   MAX_WEEKLY_COUNT,
   MIN_WEEKLY_REFLECTION_CHARS,
   NONE_TEXT,
+  EMPLOYEE_PRIORITY_STATUSES,
   PRIORITY_STATUSES,
   PULSE_ROLES,
   TASK_STATUSES,
@@ -242,7 +243,12 @@ export const priorityRankSchema = Joi.object({
 });
 
 export const priorityStatusSchema = Joi.object({
-  status: Joi.string().valid(...PRIORITY_STATUSES).required(),
+  status: Joi.string().valid(...EMPLOYEE_PRIORITY_STATUSES).required(),
+  miss_reason: Joi.string().trim().max(2000).when('status', {
+    is: 'not_achieved',
+    then: Joi.string().trim().min(3).max(2000).required(),
+    otherwise: Joi.any().strip(),
+  }),
 });
 
 export const rosterUpsertSchema = Joi.object({
