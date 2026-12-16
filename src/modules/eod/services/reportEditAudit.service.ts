@@ -1,6 +1,6 @@
 /**
- * Append-only audit log for GM backfills and edits of employee reports.
- * Assignees never see these rows; EOD readers (GM, CEO, CTO, Engineer) can.
+ * Append-only audit log for MD backfills and edits of employee reports.
+ * Assignees never see these rows; EOD readers (MD, CEO, CTO, Engineer) can.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 

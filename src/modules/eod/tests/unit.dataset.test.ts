@@ -1,6 +1,6 @@
 /**
  * Export tables: the weekly export carries the weekly reflection, recurring issues, orders completed,
- * GM target progress and the late label; the daily export carries the late label.
+ * MD target progress and the late label; the daily export carries the late label.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -163,7 +163,7 @@ describe('weekly export', () => {
     expect(cell(0, 'Issues faced')).toBe('Network down (recurring); Late rider');
     expect(cell(0, 'Recurring issues')).toBe(1);
     expect(cell(0, 'Orders completed (city)')).toBe(17);
-    expect(cell(0, 'GM targets done')).toBe('2 of 3');
+    expect(cell(0, 'MD targets done')).toBe('2 of 3');
     expect(cell(0, 'Late')).toBe('Late');
     expect(cell(0, 'Targets and priorities for next week')).toBe('Sign 5 merchants');
     expect(cell(0, 'Couriers contacted')).toBe(3);
@@ -173,7 +173,7 @@ describe('weekly export', () => {
     expect(cell(1, 'Task status')).toBe('Exports [Done]; Payouts [Blocked: Waiting on the bank]');
     expect(cell(1, 'Late')).toBe('');
     expect(cell(1, 'Orders completed (city)')).toBe('');
-    expect(cell(1, 'GM targets done')).toBe('');
+    expect(cell(1, 'MD targets done')).toBe('');
   });
 
   it('exports Sunday extras on the combined weekly sheet', () => {

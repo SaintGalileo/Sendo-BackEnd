@@ -1,5 +1,5 @@
 /**
- * RFC 4180 CSV for GM exports.
+ * RFC 4180 CSV for MD exports.
  *
  * - CRLF line endings; a UTF-8 byte-order mark so Excel reads accented names correctly.
  * - Numbers are written unquoted. Missing numbers are empty cells, never 0.

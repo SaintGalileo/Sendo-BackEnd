@@ -3,7 +3,7 @@
  *
  * The 8:00 PM cutoff is a marker, not a lock. A first submission after 21:00 Lagos on the day (or
  * Sunday for the weekly report) is accepted and labelled submitted_late. Only the database sets the
- * label: it is stamped on the first submission, never changed by later edits, never set for the GM,
+ * label: it is stamped on the first submission, never changed by later edits, never set for the MD,
  * and a client cannot write it.
  */
 import type { PGlite } from '@electric-sql/pglite';
@@ -102,7 +102,7 @@ describe('daily pulse: the late label', () => {
     expect(stillOnTime.rows[0].submitted_late).toBe(false);
   });
 
-  it('is never set for an entry made by the GM, even after 21:00', async () => {
+  it('is never set for an entry made by the MD, even after 21:00', async () => {
     await setLagosNow(db, `${TODAY} 22:30:00`);
     await asUser(db, 'gm');
     const res = await db.query<{ submitted_late: boolean }>(
@@ -183,7 +183,7 @@ describe('weekly report: the late label, reflection fields and task rules', () =
     expect(forge.rows[0].submitted_late).toBe(true);
   });
 
-  it('is never set for a report submitted by the GM', async () => {
+  it('is never set for a report submitted by the MD', async () => {
     await setLagosNow(db, `${SUNDAY} 23:00:00`);
     await asUser(db, 'gm');
     const res = await db.query<{ submitted_late: boolean }>(
@@ -278,7 +278,7 @@ describe('weekly report: the late label, reflection fields and task rules', () =
     ).rejects.toThrow(/done, in progress or blocked/);
   });
 
-  it('applies the blocked-needs-a-reason rule to the GM as well', async () => {
+  it('applies the blocked-needs-a-reason rule to the MD as well', async () => {
     await asUser(db, 'gm');
     await expect(
       db.query(

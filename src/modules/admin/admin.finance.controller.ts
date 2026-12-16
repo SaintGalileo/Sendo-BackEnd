@@ -37,8 +37,9 @@ export class AdminFinanceController {
         return res.status(result.success ? 200 : 500).json(result);
     }
 
-    async listAdjustments(_req: Request, res: Response) {
-        const result = await balanceAdjustmentService.listPending();
+    async listAdjustments(req: Request, res: Response) {
+        const status = typeof req.query.status === 'string' ? req.query.status : 'pending';
+        const result = await balanceAdjustmentService.list(status);
         return res.status(result.success ? 200 : result.statusCode || 500).json(result);
     }
 

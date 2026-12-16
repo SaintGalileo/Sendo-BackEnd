@@ -125,7 +125,7 @@ export const requireTeamMember = guard(async (_req, res) => {
 });
 
 /**
- * Read access to EOD data (GM, Engineer, CEO, CTO). Requires the super_admin claim and the
+ * Read access to EOD data (MD, Engineer, CEO, CTO). Requires the super_admin claim and the
  * database's is_eod_reader() answer. Both must agree, so a stale token alone is not enough.
  */
 export const requireEodReader = guard(async (_req, res) => {
@@ -141,17 +141,17 @@ export const requireEodReader = guard(async (_req, res) => {
 });
 
 /**
- * Write access to GM-only actions (priorities, roster, employee report edits). Requires the
+ * Write access to MD-only actions (priorities, roster, employee report edits). Requires the
  * super_admin claim and the database's own is_gm() answer. Both must agree.
  */
 export const requireGm = guard(async (_req, res) => {
   const ctx = getEod(res);
   if (!ctx.roles.includes('super_admin')) {
-    throw new EodHttpError(403, 'GM access is restricted.');
+    throw new EodHttpError(403, 'MD access is restricted.');
   }
   const { data, error } = await ctx.client.rpc('is_gm');
   if (error) throw toEodError(error);
   if (data !== true) {
-    throw new EodHttpError(403, 'GM access is restricted.');
+    throw new EodHttpError(403, 'MD access is restricted.');
   }
 });

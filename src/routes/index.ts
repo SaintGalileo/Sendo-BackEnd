@@ -76,7 +76,7 @@ router.use('/public', publicRoutes);
 // Admin Dashboard
 router.use('/admin', adminRoutes);
 
-// EOD Pulse and GM reporting. Admin session required; GM and team gates live in eod.routes.ts.
+// EOD Pulse and MD reporting. Admin session required; MD and team gates live in eod.routes.ts.
 router.use('/eod', authMiddleware, roleMiddleware(['admin', 'super_admin']), eodRouter);
 
 router.get('/', (req, res) => {

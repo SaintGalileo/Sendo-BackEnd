@@ -254,13 +254,13 @@ describe('daily_pulses: other roles and anonymous access', () => {
     await expect(insertCityAdminPulse('uyo', DAY_B)).rejects.toThrow(/permission denied/);
   });
 
-  it('the GM reads every pulse across cities and roles, and may correct a roster pulse (migration 0009)', async () => {
+  it('the MD reads every pulse across cities and roles, and may correct a roster pulse (migration 0009)', async () => {
     await asUser(db, 'gm');
     const res = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM public.daily_pulses`);
     // Uyo pulse, Calabar pulse and the engineer pulse from the earlier tests.
     expect(res.rows[0].n).toBe(3);
 
-    // The GM edits a roster member's pulse; the owner-only rules do not apply to her.
+    // The MD edits a roster member's pulse; the owner-only rules do not apply to her.
     const edit = await db.query(
       `UPDATE public.daily_pulses SET merchants_contacted = 1 WHERE user_id = $1`,
       [USERS.uyo],
@@ -268,20 +268,20 @@ describe('daily_pulses: other roles and anonymous access', () => {
     expect(edit.affectedRows).toBeGreaterThan(0);
   });
 
-  it('the GM is not on the roster, so she cannot create a pulse for herself', async () => {
+  it('the MD is not on the roster, so she cannot create a pulse for herself', async () => {
     await asUser(db, 'gm');
     await expect(
       db.query(
         `INSERT INTO public.daily_pulses (user_id, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced)
-         VALUES ($1, $2, 0, 0, 0, 0, 'GM self')`,
+         VALUES ($1, $2, 0, 0, 0, 0, 'MD self')`,
         [USERS.gm, DAY_B],
       ),
     ).rejects.toThrow(/Not an active EOD team member/);
   });
 });
 
-describe('daily_pulses: a finished day is locked to the GM', () => {
-  it('the GM records a missed day for a City Admin', async () => {
+describe('daily_pulses: a finished day is locked to the MD', () => {
+  it('the MD records a missed day for a City Admin', async () => {
     await asUser(db, 'gm');
     const res = await db.query<{ id: string }>(
       `INSERT INTO public.daily_pulses (user_id, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced)
@@ -302,10 +302,10 @@ describe('daily_pulses: a finished day is locked to the GM', () => {
     ).rejects.toThrow(/This day is over/);
   });
 
-  it('the GM still corrects that day', async () => {
+  it('the MD still corrects that day', async () => {
     await asUser(db, 'gm');
     const edit = await db.query(
-      `UPDATE public.daily_pulses SET issues_faced = 'Corrected by GM' WHERE user_id = $1 AND report_date = $2`,
+      `UPDATE public.daily_pulses SET issues_faced = 'Corrected by MD' WHERE user_id = $1 AND report_date = $2`,
       [USERS.uyo, DAY_B],
     );
     expect(edit.affectedRows).toBe(1);

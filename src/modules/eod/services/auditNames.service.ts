@@ -19,7 +19,7 @@ export async function resolveUserDisplayNames(
 
   for (const row of data as Array<{ id: string; first_name: string | null; last_name: string | null; email: string | null }>) {
     const full = [row.first_name, row.last_name].filter(Boolean).join(' ').trim();
-    names.set(row.id, full || row.email?.split('@')[0] || 'GM');
+    names.set(row.id, full || row.email?.split('@')[0] || 'MD');
   }
   return names;
 }
@@ -30,5 +30,5 @@ export function loggedByName(
   names: Map<string, string>,
 ): string | null {
   if (!createdBy || createdBy === ownerUserId) return null;
-  return names.get(createdBy) ?? 'GM';
+  return names.get(createdBy) ?? 'MD';
 }

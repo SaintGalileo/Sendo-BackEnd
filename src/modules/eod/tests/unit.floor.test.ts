@@ -1,7 +1,7 @@
 /**
  * Launch floor: no report before 2 December 2026. A weekly report is due on its Sunday, so its Sunday
  * must be on or after 2 December.
- * A roster member records only the current period (today's pulse, this week's report). The GM may act
+ * A roster member records only the current period (today's pulse, this week's report). The MD may act
  * on any period from the floor onwards, but never on a future date.
  */
 import { describe, expect, it } from 'vitest';
@@ -17,7 +17,7 @@ describe('daily pulse floor', () => {
     expect(pulseDateProblem('2026-11-30', at('2026-12-03'), { gm: true })).toMatch(/from 2 December 2026/);
   });
 
-  it('accepts 2 December 2026 itself (a Wednesday) for the GM', () => {
+  it('accepts 2 December 2026 itself (a Wednesday) for the MD', () => {
     expect(pulseDateProblem('2026-12-02', at('2026-12-02'), { gm: true })).toBeNull();
   });
 });
@@ -28,15 +28,15 @@ describe('daily pulse: only today is open to a roster member', () => {
   });
 
   it('locks a day once it is over, for a roster member', () => {
-    expect(pulseDateProblem('2026-12-22', at('2026-12-23'))).toMatch(/This day is over. Only the GM can change it./);
+    expect(pulseDateProblem('2026-12-22', at('2026-12-23'))).toMatch(/This day is over. Only the MD can change it./);
   });
 
-  it('lets the GM act on a finished day', () => {
+  it('lets the MD act on a finished day', () => {
     expect(pulseDateProblem('2026-12-22', at('2026-12-23'), { gm: true })).toBeNull();
     expect(pulseDateProblem('2026-12-02', at('2026-12-23'), { gm: true })).toBeNull();
   });
 
-  it('still rejects future dates and Sundays for the GM', () => {
+  it('still rejects future dates and Sundays for the MD', () => {
     expect(pulseDateProblem('2026-12-25', at('2026-12-20'), { gm: true })).toMatch(/future date/);
     expect(pulseDateProblem('2026-12-06', at('2026-12-20'), { gm: true })).toMatch(/Monday to Saturday/);
   });
@@ -66,10 +66,10 @@ describe('weekly report: only the current week is open to a roster member', () =
   });
 
   it('locks a week once it is over, for a roster member', () => {
-    expect(weekProblem('2026-12-14', at('2026-12-23'))).toMatch(/This week is over. Only the GM can change it./);
+    expect(weekProblem('2026-12-14', at('2026-12-23'))).toMatch(/This week is over. Only the MD can change it./);
   });
 
-  it('lets the GM act on a finished week', () => {
+  it('lets the MD act on a finished week', () => {
     expect(weekProblem('2026-12-14', at('2026-12-23'), { gm: true })).toBeNull();
     expect(weekProblem('2026-11-30', at('2027-02-08'), { gm: true })).toBeNull();
   });
