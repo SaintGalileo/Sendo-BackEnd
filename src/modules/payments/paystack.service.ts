@@ -127,6 +127,24 @@ export class PaystackService {
             throw new Error('Failed to obtain customer code from Paystack');
         }
 
+        // Always sync email, phone, and name onto the Paystack customer before creating DVA
+        if (cleanPhone && cleanEmail) {
+            try {
+                await axios.put(
+                    `${PAYSTACK_BASE_URL}/customer/${encodeURIComponent(customerCode)}`,
+                    {
+                        email: cleanEmail,
+                        first_name: input.firstName || 'Sendo',
+                        last_name: input.lastName || 'Customer',
+                        phone: cleanPhone,
+                    },
+                    { headers: this.headers, timeout: 15000 },
+                );
+            } catch (putErr: any) {
+                console.warn('[PAYSTACK_DVA] Customer update note:', putErr.response?.data?.message || putErr.message);
+            }
+        }
+
         // 2. Create Dedicated Virtual Account
         console.log(`[PAYSTACK_DVA] Creating dedicated account for customer ${customerCode}`);
         const bankCandidates = input.preferredBank ? [input.preferredBank] : ['wema-bank', 'titan-paystack', undefined];
