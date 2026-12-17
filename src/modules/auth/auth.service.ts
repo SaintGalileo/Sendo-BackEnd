@@ -423,20 +423,46 @@ export class AuthService {
 
     async registerConsumer(registrationToken: string, firstName: string, lastName: string, email?: string): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
-        if (!decoded?.phone) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
+        if (!decoded || (!decoded.phone && !decoded.email)) {
+            return { success: false, message: 'Invalid registration token. Please verify your phone number or email again.' };
+        }
 
-        // Check if user already exists
-        const { data: existingUser } = await supabase
-            .from('users')
-            .select('*')
-            .eq('phone', decoded.phone)
-            .maybeSingle();
+        const normalizedDecodedEmail = decoded.email ? decoded.email.trim().toLowerCase() : undefined;
+        const resolvedEmail = (email && email.trim().toLowerCase()) || normalizedDecodedEmail || undefined;
+        const phoneVariants = decoded.phone ? getPhoneVariants(decoded.phone) : [];
+
+        let existingUser: any = null;
+        if (phoneVariants.length > 0) {
+            const { data } = await supabase
+                .from('users')
+                .select('*')
+                .in('phone', phoneVariants)
+                .limit(1)
+                .maybeSingle();
+            existingUser = data || null;
+        }
+        if (!existingUser && normalizedDecodedEmail) {
+            const { data } = await supabase
+                .from('users')
+                .select('*')
+                .ilike('email', normalizedDecodedEmail)
+                .limit(1)
+                .maybeSingle();
+            existingUser = data || null;
+        }
 
         let userData;
         if (existingUser) {
+            const updates: Record<string, any> = {
+                first_name: firstName,
+                last_name: lastName,
+            };
+            if (resolvedEmail) updates.email = resolvedEmail;
+            if (normalizedDecodedEmail) updates.email_verified = true;
+
             const { data, error } = await supabase
                 .from('users')
-                .update({ first_name: firstName, last_name: lastName, email })
+                .update(updates)
                 .eq('id', existingUser.id)
                 .select()
                 .single();
@@ -447,9 +473,17 @@ export class AuthService {
             }
             userData = data;
         } else {
+            const insertPayload: Record<string, any> = {
+                first_name: firstName,
+                last_name: lastName,
+                role: 'consumer',
+                ...(decoded.phone ? { phone: decoded.phone } : {}),
+                ...(resolvedEmail ? { email: resolvedEmail } : {}),
+                ...(normalizedDecodedEmail ? { email_verified: true } : {}),
+            };
             const { data, error } = await supabase
                 .from('users')
-                .insert([{ phone: decoded.phone, first_name: firstName, last_name: lastName, email, role: 'consumer' }])
+                .insert([insertPayload])
                 .select()
                 .single();
             
@@ -474,25 +508,41 @@ export class AuthService {
         email?: string
     ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
-        if (!decoded?.phone) return { success: false, message: 'Invalid registration token. Please verify your phone number again.' };
+        if (!decoded || (!decoded.phone && !decoded.email)) {
+            return { success: false, message: 'Invalid registration token. Please verify your phone number or email again.' };
+        }
 
+        const normalizedDecodedEmail = decoded.email ? decoded.email.trim().toLowerCase() : null;
         const cleanEmail =
-            typeof email === 'string' && email.trim().length > 0 ? email.trim().toLowerCase() : null;
+            (typeof email === 'string' && email.trim().length > 0 ? email.trim().toLowerCase() : null) ||
+            normalizedDecodedEmail;
         const normalizedVehicle =
             String(vehicleType || '').trim().toLowerCase() === 'bicycle' ? 'bicycle' : 'bike';
 
-        // 1. Get or Create User (check all phone variants first)
-        const phoneVariants = getPhoneVariants(decoded.phone);
-        const { data: existingByPhone } = await supabase
-            .from('users')
-            .select('*')
-            .in('phone', phoneVariants.length > 0 ? phoneVariants : [decoded.phone])
-            .limit(1)
-            .maybeSingle();
+        // 1. Get or Create User (check phone variants first, then verified email)
+        let existingUser: any = null;
+        if (decoded.phone) {
+            const phoneVariants = getPhoneVariants(decoded.phone);
+            const { data: existingByPhone } = await supabase
+                .from('users')
+                .select('*')
+                .in('phone', phoneVariants.length > 0 ? phoneVariants : [decoded.phone])
+                .limit(1)
+                .maybeSingle();
+            existingUser = existingByPhone || null;
+        }
 
-        let existingUser = existingByPhone;
+        if (!existingUser && normalizedDecodedEmail) {
+            const { data: existingByVerifiedEmail } = await supabase
+                .from('users')
+                .select('*')
+                .ilike('email', normalizedDecodedEmail)
+                .limit(1)
+                .maybeSingle();
+            existingUser = existingByVerifiedEmail || null;
+        }
 
-        if (!existingUser && cleanEmail) {
+        if (!existingUser && cleanEmail && !normalizedDecodedEmail) {
             const { data: existingByEmail } = await supabase
                 .from('users')
                 .select('*')
@@ -539,6 +589,9 @@ export class AuthService {
             if (emailToSave !== undefined) {
                 updateUserPayload.email = emailToSave;
             }
+            if (normalizedDecodedEmail) {
+                updateUserPayload.email_verified = true;
+            }
 
             const { data, error } = await supabase
                 .from('users')
@@ -550,14 +603,13 @@ export class AuthService {
             userData = data;
         } else {
             const insertPayload: Record<string, any> = {
-                phone: decoded.phone,
                 first_name: firstName,
                 last_name: lastName,
                 role: 'courier',
+                ...(decoded.phone ? { phone: decoded.phone } : {}),
+                ...(cleanEmail ? { email: cleanEmail } : {}),
+                ...(normalizedDecodedEmail ? { email_verified: true } : {}),
             };
-            if (cleanEmail) {
-                insertPayload.email = cleanEmail;
-            }
 
             const { data, error } = await supabase
                 .from('users')
