@@ -102,12 +102,13 @@ export class PaystackService {
                     };
                 }
 
-                // Ensure Paystack customer has phone/name updated before requesting DVA
-                if (customerCode && cleanPhone && !custData?.phone) {
+                // Ensure Paystack customer has email, phone, and name updated before requesting DVA
+                if (customerCode && cleanPhone && cleanEmail) {
                     await axios
                         .put(
                             `${PAYSTACK_BASE_URL}/customer/${encodeURIComponent(customerCode)}`,
                             {
+                                email: cleanEmail,
                                 first_name: input.firstName || 'Sendo',
                                 last_name: input.lastName || 'Customer',
                                 phone: cleanPhone,

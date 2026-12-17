@@ -77,12 +77,16 @@ export class WalletService {
 
             const firstName = user.first_name || 'Sendo';
             const lastName = user.last_name || 'User';
-            const email = user.email || `${userId}@sendo.express`;
+            const email = user.email ? String(user.email).trim().toLowerCase() : '';
             const phone = user.phone ? String(user.phone).trim() : '';
 
-            if (!phone) {
-                console.log(`[WALLET] Skipping Paystack DVA for user ${userId} until phone number is linked`);
-                return { ...wallet, requires_phone: true };
+            if (!phone || !email) {
+                console.log(`[WALLET] Skipping Paystack DVA for user ${userId} until both phone and email are linked (hasPhone=${Boolean(phone)}, hasEmail=${Boolean(email)})`);
+                return {
+                    ...wallet,
+                    requires_phone: !phone,
+                    requires_email: !email,
+                };
             }
 
             console.log(`[WALLET] Calling Paystack DVA for ${firstName} ${lastName} (${email})`);
