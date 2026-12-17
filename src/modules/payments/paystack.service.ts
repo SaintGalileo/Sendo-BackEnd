@@ -101,6 +101,21 @@ export class PaystackService {
                         customerCode,
                     };
                 }
+
+                // Ensure Paystack customer has phone/name updated before requesting DVA
+                if (customerCode && cleanPhone && !custData?.phone) {
+                    await axios
+                        .put(
+                            `${PAYSTACK_BASE_URL}/customer/${encodeURIComponent(customerCode)}`,
+                            {
+                                first_name: input.firstName || 'Sendo',
+                                last_name: input.lastName || 'Customer',
+                                phone: cleanPhone,
+                            },
+                            { headers: this.headers, timeout: 15000 },
+                        )
+                        .catch(() => {});
+                }
             } catch (fetchErr: any) {
                 console.error('[PAYSTACK_DVA] Failed to fetch customer:', fetchErr.response?.data || fetchErr.message);
                 throw custErr;

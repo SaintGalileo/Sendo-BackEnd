@@ -78,7 +78,12 @@ export class WalletService {
             const firstName = user.first_name || 'Sendo';
             const lastName = user.last_name || 'User';
             const email = user.email || `${userId}@sendo.express`;
-            const phone = user.phone || undefined;
+            const phone = user.phone ? String(user.phone).trim() : '';
+
+            if (!phone) {
+                console.log(`[WALLET] Skipping Paystack DVA for user ${userId} until phone number is linked`);
+                return { ...wallet, requires_phone: true };
+            }
 
             console.log(`[WALLET] Calling Paystack DVA for ${firstName} ${lastName} (${email})`);
             const paystackResponse = await paystackService.createDedicatedVirtualAccount({
