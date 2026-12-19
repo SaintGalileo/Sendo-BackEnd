@@ -11,6 +11,8 @@ router.post('/verify-otp', authController.verifyOTP);
 router.post('/phone/verify-otp', authController.verifyOTP); // Alias for Rider app
 router.post('/email/send-otp', authController.sendEmailOTP);
 router.post('/email/verify-otp', authController.verifyEmailAuthOTP);
+router.post('/social/google', authController.socialLoginGoogle);
+router.post('/social/apple', authController.socialLoginApple);
 
 // Account linking (tie phone or email to an existing authenticated account)
 router.post('/link-phone/send-otp', authMiddleware, authController.sendLinkPhoneOTP);

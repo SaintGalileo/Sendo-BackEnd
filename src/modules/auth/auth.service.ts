@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { randomUUID, createPublicKey } from 'crypto';
 import { supabase } from '../../config/supabase';
 import { normalizePreparationTime } from '../../common/utils/prepTime.util';
 import { EmailService } from '../notifications/email.service';
@@ -354,15 +354,16 @@ export class AuthService {
 
     // --- NEW REGISTRATION METHODS ---
 
-    private verifyRegistrationToken(registrationToken: string): { phone?: string; email?: string } | null {
+    private verifyRegistrationToken(registrationToken: string): { phone?: string; email?: string; userId?: string } | null {
         try {
-            // ignoreExpiration: registration tokens only prove phone/email ownership — no security
+            // ignoreExpiration: registration tokens only prove phone/email/social ownership — no security
             // benefit to enforcing expiry, it just causes user-facing failures mid-form.
             const decoded = jwt.verify(registrationToken, JWT_SECRET, { ignoreExpiration: true }) as any;
-            if (!decoded.isRegistration || (!decoded.phone && !decoded.email)) return null;
+            if (!decoded.isRegistration || (!decoded.phone && !decoded.email && !decoded.userId)) return null;
             return {
                 ...(decoded.phone ? { phone: decoded.phone } : {}),
                 ...(decoded.email ? { email: String(decoded.email).trim().toLowerCase() } : {}),
+                ...(decoded.userId ? { userId: String(decoded.userId) } : {}),
             };
         } catch (error: any) {
             return null;
@@ -421,9 +422,9 @@ export class AuthService {
         };
     }
 
-    async registerConsumer(registrationToken: string, firstName: string, lastName: string, email?: string): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
+    async registerConsumer(registrationToken: string, firstName: string, lastName: string, email?: string, dateOfBirth?: string): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
-        if (!decoded || (!decoded.phone && !decoded.email)) {
+        if (!decoded || (!decoded.phone && !decoded.email && !decoded.userId)) {
             return { success: false, message: 'Invalid registration token. Please verify your phone number or email again.' };
         }
 
@@ -432,7 +433,15 @@ export class AuthService {
         const phoneVariants = decoded.phone ? getPhoneVariants(decoded.phone) : [];
 
         let existingUser: any = null;
-        if (phoneVariants.length > 0) {
+        if (decoded.userId) {
+            const { data } = await supabase
+                .from('users')
+                .select('*')
+                .eq('id', decoded.userId)
+                .maybeSingle();
+            existingUser = data || null;
+        }
+        if (!existingUser && phoneVariants.length > 0) {
             const { data } = await supabase
                 .from('users')
                 .select('*')
@@ -459,6 +468,7 @@ export class AuthService {
             };
             if (resolvedEmail) updates.email = resolvedEmail;
             if (normalizedDecodedEmail) updates.email_verified = true;
+            if (dateOfBirth) updates.date_of_birth = dateOfBirth;
 
             const { data, error } = await supabase
                 .from('users')
@@ -480,6 +490,7 @@ export class AuthService {
                 ...(decoded.phone ? { phone: decoded.phone } : {}),
                 ...(resolvedEmail ? { email: resolvedEmail } : {}),
                 ...(normalizedDecodedEmail ? { email_verified: true } : {}),
+                ...(dateOfBirth ? { date_of_birth: dateOfBirth } : {}),
             };
             const { data, error } = await supabase
                 .from('users')
@@ -508,7 +519,7 @@ export class AuthService {
         email?: string
     ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
-        if (!decoded || (!decoded.phone && !decoded.email)) {
+        if (!decoded || (!decoded.phone && !decoded.email && !decoded.userId)) {
             return { success: false, message: 'Invalid registration token. Please verify your phone number or email again.' };
         }
 
@@ -519,9 +530,17 @@ export class AuthService {
         const normalizedVehicle =
             String(vehicleType || '').trim().toLowerCase() === 'bicycle' ? 'bicycle' : 'bike';
 
-        // 1. Get or Create User (check phone variants first, then verified email)
+        // 1. Get or Create User (check userId, phone variants, then verified email)
         let existingUser: any = null;
-        if (decoded.phone) {
+        if (decoded.userId) {
+            const { data } = await supabase
+                .from('users')
+                .select('*')
+                .eq('id', decoded.userId)
+                .maybeSingle();
+            existingUser = data || null;
+        }
+        if (!existingUser && decoded.phone) {
             const phoneVariants = getPhoneVariants(decoded.phone);
             const { data: existingByPhone } = await supabase
                 .from('users')
@@ -672,7 +691,7 @@ export class AuthService {
         allowAdditionalStore = false,
     ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const decoded = this.verifyRegistrationToken(registrationToken);
-        if (!decoded || (!decoded.phone && !decoded.email)) {
+        if (!decoded || (!decoded.phone && !decoded.email && !decoded.userId)) {
             return { success: false, message: 'Invalid registration token. Please verify your phone number or email again.' };
         }
 
@@ -706,8 +725,15 @@ export class AuthService {
         const phoneVariants = decoded.phone ? getPhoneVariants(decoded.phone) : [];
         const normalizedDecodedEmail = decoded.email ? decoded.email.trim().toLowerCase() : undefined;
         let existingUser: any = null;
-
-        if (phoneVariants.length > 0) {
+        if (decoded.userId) {
+            const { data } = await supabase
+                .from('users')
+                .select('*')
+                .eq('id', decoded.userId)
+                .maybeSingle();
+            existingUser = data || null;
+        }
+        if (!existingUser && phoneVariants.length > 0) {
             const { data: matchedUsers } = await supabase
                 .from('users')
                 .select('*')
@@ -1759,5 +1785,323 @@ export class AuthService {
 
     static async hashPassword(password: string): Promise<string> {
         return bcrypt.hash(password, 12);
+    }
+
+    // --- Social Auth (Google & Apple) ---
+    private static appleJwksCache: { keys: any[]; fetchedAt: number } | null = null;
+
+    private async getAppleSigningKeys(): Promise<any[]> {
+        const now = Date.now();
+        if (AuthService.appleJwksCache && now - AuthService.appleJwksCache.fetchedAt < 60 * 60 * 1000) {
+            return AuthService.appleJwksCache.keys;
+        }
+        const res = await axios.get('https://appleid.apple.com/auth/keys', { timeout: 10000 });
+        const keys = Array.isArray(res.data?.keys) ? res.data.keys : [];
+        AuthService.appleJwksCache = { keys, fetchedAt: now };
+        return keys;
+    }
+
+    private async verifyAppleIdentityToken(identityToken: string): Promise<{ sub: string; email?: string; emailVerified?: boolean }> {
+        const decodedHeader = jwt.decode(identityToken, { complete: true }) as any;
+        const kid = decodedHeader?.header?.kid;
+        if (!kid) {
+            throw new Error('Invalid Apple identity token header');
+        }
+        const keys = await this.getAppleSigningKeys();
+        let jwk = keys.find((k: any) => k.kid === kid);
+        if (!jwk) {
+            AuthService.appleJwksCache = null;
+            const freshKeys = await this.getAppleSigningKeys();
+            jwk = freshKeys.find((k: any) => k.kid === kid);
+        }
+        if (!jwk) {
+            throw new Error('Unable to find matching Apple signing key');
+        }
+        const publicKeyPem = createPublicKey({ key: jwk, format: 'jwk' }).export({
+            type: 'spki',
+            format: 'pem',
+        });
+        const verified = jwt.verify(identityToken, publicKeyPem, {
+            algorithms: ['RS256'],
+            issuer: 'https://appleid.apple.com',
+        }) as any;
+
+        if (!verified?.sub) {
+            throw new Error('Invalid Apple token payload');
+        }
+        return {
+            sub: String(verified.sub),
+            email: verified.email ? String(verified.email).trim().toLowerCase() : undefined,
+            emailVerified: verified.email_verified === true || verified.email_verified === 'true',
+        };
+    }
+
+    private async verifyGoogleIdToken(idToken: string): Promise<{
+        sub: string;
+        email: string;
+        emailVerified: boolean;
+        firstName: string;
+        lastName: string;
+        avatarUrl?: string;
+    }> {
+        const res = await axios.get(
+            `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`,
+            { timeout: 10000 },
+        );
+        const info = res.data;
+        if (!info?.sub || !info?.email) {
+            throw new Error('Invalid Google ID token');
+        }
+        const validIssuers = new Set(['accounts.google.com', 'https://accounts.google.com']);
+        if (info.iss && !validIssuers.has(String(info.iss))) {
+            throw new Error('Invalid Google token issuer');
+        }
+        const fullName = String(info.name || '').trim();
+        const nameParts = fullName ? fullName.split(/\s+/) : [];
+        return {
+            sub: String(info.sub),
+            email: String(info.email).trim().toLowerCase(),
+            emailVerified: info.email_verified === true || info.email_verified === 'true',
+            firstName: String(info.given_name || nameParts[0] || '').trim(),
+            lastName: String(info.family_name || nameParts.slice(1).join(' ') || '').trim(),
+            avatarUrl: info.picture ? String(info.picture) : undefined,
+        };
+    }
+
+    private async completeSocialSignIn(params: {
+        provider: 'apple' | 'google';
+        providerUserId: string;
+        email?: string;
+        firstName?: string;
+        lastName?: string;
+        avatarUrl?: string;
+        role?: string;
+        addStore?: boolean;
+    }): Promise<{ success: boolean; message: string; data?: any; token?: string; isNewUser?: boolean; registrationToken?: string }> {
+        const providerColumn = params.provider === 'apple' ? 'apple_user_id' : 'google_user_id';
+        const normalizedEmail = params.email ? params.email.trim().toLowerCase() : undefined;
+        const cleanFirst = (params.firstName || '').trim();
+        const cleanLast = (params.lastName || '').trim();
+
+        // 1. Find existing user by provider ID first (crucial for subsequent Apple logins)
+        let userData: any = null;
+        try {
+            const { data, error } = await supabase
+                .from('users')
+                .select('*')
+                .eq(providerColumn, params.providerUserId)
+                .maybeSingle();
+            if (!error && data) {
+                userData = data;
+            }
+        } catch {
+            // Column may not be migrated yet; fall back to email lookup
+        }
+
+        // 2. Fall back to email lookup
+        if (!userData && normalizedEmail) {
+            const { data: byEmail } = await supabase
+                .from('users')
+                .select('*')
+                .ilike('email', normalizedEmail)
+                .limit(1)
+                .maybeSingle();
+            if (byEmail) {
+                userData = byEmail;
+            }
+        }
+
+        // 3. Immediately persist first-login user data (especially Apple email & fullName)
+        if (!userData) {
+            const initialRole =
+                params.role === 'merchant'
+                    ? 'merchant'
+                    : params.role === 'courier' || params.role === 'rider'
+                      ? 'courier'
+                      : 'consumer';
+            const insertPayload: Record<string, any> = {
+                first_name: cleanFirst,
+                last_name: cleanLast,
+                role: initialRole,
+                email_verified: true,
+                ...(normalizedEmail ? { email: normalizedEmail } : {}),
+                ...(params.avatarUrl ? { avatar_url: params.avatarUrl } : {}),
+                [providerColumn]: params.providerUserId,
+                auth_provider: params.provider,
+            };
+
+            let { data: inserted, error: insertErr } = await supabase
+                .from('users')
+                .insert([insertPayload])
+                .select()
+                .single();
+
+            // Retry without social columns if SQL migration hasn't been applied yet
+            if (insertErr && /column .* does not exist/i.test(insertErr.message || '')) {
+                delete insertPayload[providerColumn];
+                delete insertPayload.auth_provider;
+                const retry = await supabase.from('users').insert([insertPayload]).select().single();
+                inserted = retry.data;
+                insertErr = retry.error;
+            }
+
+            if (insertErr || !inserted) {
+                return { success: false, message: insertErr?.message || 'Failed to save user profile' };
+            }
+            userData = inserted;
+        } else {
+            // Backfill any missing fields if provider supplied them
+            const updates: Record<string, any> = {};
+            if (!userData[providerColumn]) updates[providerColumn] = params.providerUserId;
+            if (!userData.auth_provider) updates.auth_provider = params.provider;
+            if (!userData.email && normalizedEmail) updates.email = normalizedEmail;
+            if (!userData.email_verified && (normalizedEmail || userData.email)) updates.email_verified = true;
+            if (!userData.first_name && cleanFirst) updates.first_name = cleanFirst;
+            if (!userData.last_name && cleanLast) updates.last_name = cleanLast;
+            if (!userData.avatar_url && params.avatarUrl) updates.avatar_url = params.avatarUrl;
+
+            if (Object.keys(updates).length > 0) {
+                let { data: updated, error: updateErr } = await supabase
+                    .from('users')
+                    .update(updates)
+                    .eq('id', userData.id)
+                    .select()
+                    .single();
+                if (updateErr && /column .* does not exist/i.test(updateErr.message || '')) {
+                    delete updates[providerColumn];
+                    delete updates.auth_provider;
+                    if (Object.keys(updates).length > 0) {
+                        const retry = await supabase.from('users').update(updates).eq('id', userData.id).select().single();
+                        updated = retry.data;
+                    }
+                }
+                if (updated) userData = updated;
+            }
+        }
+
+        const registrationToken = jwt.sign(
+            {
+                userId: userData.id,
+                ...(userData.phone ? { phone: userData.phone } : {}),
+                ...(userData.email ? { email: userData.email } : {}),
+                isRegistration: true,
+            },
+            JWT_SECRET,
+            { expiresIn: '24h' },
+        );
+
+        const [{ data: merchantsData }, { data: courierData }] = await Promise.all([
+            supabase.from('merchants').select('*').eq('user_id', userData.id),
+            supabase.from('couriers').select('*').eq('user_id', userData.id).maybeSingle(),
+        ]);
+        const merchants = merchantsData || [];
+
+        const requestedRole = params.role;
+        if ((requestedRole === 'courier' || requestedRole === 'rider') && !courierData) {
+            return {
+                success: true,
+                message: 'Social login verified. Complete courier registration.',
+                isNewUser: true,
+                registrationToken,
+                data: userData,
+            };
+        }
+
+        if (requestedRole === 'merchant' && (merchants.length === 0 || params.addStore)) {
+            return {
+                success: true,
+                message: 'Social login verified. Complete store registration.',
+                isNewUser: true,
+                registrationToken,
+                data: userData,
+            };
+        }
+
+        if ((!requestedRole || requestedRole === 'consumer') && (!userData.first_name || !userData.last_name || !userData.date_of_birth)) {
+            return {
+                success: true,
+                message: 'Social login verified. Complete profile registration.',
+                isNewUser: true,
+                registrationToken,
+                data: userData,
+            };
+        }
+
+        const roles = ['consumer'];
+        if (merchants.length > 0) roles.push('merchant');
+        if (courierData) roles.push('courier');
+
+        let primaryRole = userData.role || 'consumer';
+        if (roles.includes('courier')) primaryRole = 'courier';
+        else if (roles.includes('merchant')) primaryRole = 'merchant';
+
+        const userToReturn = {
+            ...userData,
+            role: primaryRole,
+            roles,
+        };
+
+        const token = this.generateAuthToken(userToReturn, merchants, Boolean(courierData));
+        return {
+            success: true,
+            message: 'Authentication successful',
+            isNewUser: false,
+            token,
+            registrationToken,
+            data: {
+                ...userToReturn,
+                user: userToReturn,
+                merchants,
+                merchant: merchants[0] || undefined,
+                courier: courierData || undefined,
+            },
+        };
+    }
+
+    async socialLoginWithApple(input: {
+        identityToken: string;
+        appleUserId?: string;
+        email?: string;
+        firstName?: string;
+        lastName?: string;
+        role?: string;
+        addStore?: boolean;
+    }) {
+        try {
+            const verified = await this.verifyAppleIdentityToken(input.identityToken);
+            return await this.completeSocialSignIn({
+                provider: 'apple',
+                providerUserId: verified.sub || input.appleUserId || '',
+                email: verified.email || input.email,
+                firstName: input.firstName,
+                lastName: input.lastName,
+                role: input.role,
+                addStore: input.addStore,
+            });
+        } catch (err: any) {
+            return { success: false, message: err?.message || 'Apple sign-in verification failed' };
+        }
+    }
+
+    async socialLoginWithGoogle(input: {
+        idToken: string;
+        role?: string;
+        addStore?: boolean;
+    }) {
+        try {
+            const verified = await this.verifyGoogleIdToken(input.idToken);
+            return await this.completeSocialSignIn({
+                provider: 'google',
+                providerUserId: verified.sub,
+                email: verified.email,
+                firstName: verified.firstName,
+                lastName: verified.lastName,
+                avatarUrl: verified.avatarUrl,
+                role: input.role,
+                addStore: input.addStore,
+            });
+        } catch (err: any) {
+            return { success: false, message: err?.message || 'Google sign-in verification failed' };
+        }
     }
 }

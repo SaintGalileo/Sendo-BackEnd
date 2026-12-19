@@ -34,13 +34,19 @@ export class AuthController {
     }
 
     async registerConsumer(req: Request, res: Response) {
-        const { registrationToken, firstName, lastName, email } = req.body || {};
+        const { registrationToken, firstName, lastName, email, date_of_birth, dateOfBirth } = req.body || {};
 
         if (!registrationToken || !firstName || !lastName) {
             return res.status(400).json({ success: false, message: 'registrationToken, firstName, and lastName are required' });
         }
 
-        const result = await authService.registerConsumer(registrationToken, firstName, lastName, email);
+        const result = await authService.registerConsumer(
+            registrationToken,
+            firstName,
+            lastName,
+            email,
+            date_of_birth || dateOfBirth,
+        );
         return res.status(result.success ? 201 : 400).json(result);
     }
 
@@ -317,5 +323,31 @@ export class AuthController {
         const secret = process.env.JWT_SECRET || 'your_super_secret_jwt_key';
         const token = jwt.sign({ role: 'guest', isGuest: true }, secret, { expiresIn: '12h' });
         return res.status(200).json({ success: true, token });
+    }
+
+    async socialLoginGoogle(req: Request, res: Response) {
+        const { idToken, role, addStore } = req.body || {};
+        if (!idToken) {
+            return res.status(400).json({ success: false, message: 'idToken is required' });
+        }
+        const result = await authService.socialLoginWithGoogle({ idToken, role, addStore });
+        return res.status(result.success ? 200 : 401).json(result);
+    }
+
+    async socialLoginApple(req: Request, res: Response) {
+        const { identityToken, appleUserId, email, firstName, lastName, role, addStore } = req.body || {};
+        if (!identityToken) {
+            return res.status(400).json({ success: false, message: 'identityToken is required' });
+        }
+        const result = await authService.socialLoginWithApple({
+            identityToken,
+            appleUserId,
+            email,
+            firstName,
+            lastName,
+            role,
+            addStore,
+        });
+        return res.status(result.success ? 200 : 401).json(result);
     }
 }
