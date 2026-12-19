@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import routes from './routes';
 import { PaymentsController } from './modules/payments/payments.controller';
+import { errorHandler, notFoundHandler } from './common/middleware/error.middleware';
 
 dotenv.config();
 
@@ -97,5 +98,8 @@ app.post('/payments/webhook/seerbit', (req, res) => paymentsController.handleSee
 app.use('/api', routes);
 
 app.get('/', (_req, res) => res.send('Server is running'));
+
+app.use(notFoundHandler);
+app.use(errorHandler);
 
 export default app;
