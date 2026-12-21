@@ -2,7 +2,10 @@ import { supabase } from '../../config/supabase';
 import { MerchantEarningsService } from '../merchant/earnings.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SocketService } from '../notifications/socket.service';
+import { UtilityService } from '../utility/utility.service';
 import { locationService } from './location.service';
+
+const utilityService = new UtilityService();
 
 export type SettlementStage =
     | 'pickup'
@@ -94,22 +97,43 @@ export class OrderSettlementService {
             return { settled: false, alreadySettled: false, amount: 0 };
         }
 
-        const merchantShare = await this.computeMerchantShare(orderId, order);
-        if (merchantShare <= 0) {
+        const grossShare = await this.computeMerchantShare(orderId, order);
+        if (grossShare <= 0) {
             return { settled: false, alreadySettled: false, amount: 0 };
         }
 
-        // Idempotency claim via ledger table (with in-memory fallback if migration not yet applied)
-        const { error: ledgerError } = await supabase
+        const commissionPct = await utilityService.getProductSurgePercentage().catch(() => 0);
+        const commissionAmount = Math.round(grossShare * (commissionPct / 100) * 100) / 100;
+        const merchantShare = Math.round(Math.max(0, grossShare - commissionAmount) * 100) / 100;
+
+        // Idempotency claim via ledger table (with fallback if commission columns not yet migrated)
+        let { error: ledgerError } = await supabase
             .from('merchant_earning_entries')
             .insert([
                 {
                     order_id: orderId,
                     merchant_id: order.merchant_id,
                     amount: merchantShare,
+                    gross_amount: grossShare,
+                    commission_amount: commissionAmount,
+                    commission_pct: commissionPct,
                     stage,
                 },
             ]);
+
+        if (ledgerError && /column .* does not exist/i.test(ledgerError.message || '')) {
+            const retry = await supabase
+                .from('merchant_earning_entries')
+                .insert([
+                    {
+                        order_id: orderId,
+                        merchant_id: order.merchant_id,
+                        amount: merchantShare,
+                        stage,
+                    },
+                ]);
+            ledgerError = retry.error;
+        }
 
         if (ledgerError) {
             if (ledgerError.code === '23505') {

@@ -1,4 +1,7 @@
 import { supabase } from '../../config/supabase';
+import { UtilityService } from '../utility/utility.service';
+
+const utilityService = new UtilityService();
 
 export class MerchantEarningsService {
     async getOrCreateEarnings(merchantId: string) {
@@ -88,20 +91,36 @@ export class MerchantEarningsService {
 
     async getHistory(merchantId: string, period?: string) {
         const earnings = await this.getEarnings(merchantId);
+        const commissionPct = await utilityService.getProductSurgePercentage().catch(() => 0);
         const { todayStartMs, weekStartMs, monthStartMs } = this.getWatBoundaries();
 
-        let entries: Array<{ amount: number; createdAtMs: number }> = [];
+        let entries: Array<{ netAmount: number; grossAmount: number; commissionAmount: number; createdAtMs: number }> = [];
 
         const { data: ledgerRows, error: ledgerErr } = await supabase
             .from('merchant_earning_entries')
-            .select('amount, created_at')
+            .select('*')
             .eq('merchant_id', merchantId);
 
         if (!ledgerErr && Array.isArray(ledgerRows) && ledgerRows.length > 0) {
-            entries = ledgerRows.map((row: any) => ({
-                amount: Number(row.amount || 0),
-                createdAtMs: new Date(row.created_at).getTime(),
-            }));
+            entries = ledgerRows.map((row: any) => {
+                const net = Number(row.amount || 0);
+                const gross =
+                    row.gross_amount != null
+                        ? Number(row.gross_amount)
+                        : commissionPct > 0 && commissionPct < 100
+                          ? Math.round((net / (1 - commissionPct / 100)) * 100) / 100
+                          : net;
+                const comm =
+                    row.commission_amount != null
+                        ? Number(row.commission_amount)
+                        : Math.max(0, Math.round((gross - net) * 100) / 100);
+                return {
+                    netAmount: net,
+                    grossAmount: gross,
+                    commissionAmount: comm,
+                    createdAtMs: new Date(row.created_at).getTime(),
+                };
+            });
         } else {
             const { data: deliveredOrders } = await supabase
                 .from('orders')
@@ -112,7 +131,7 @@ export class MerchantEarningsService {
             if (Array.isArray(deliveredOrders)) {
                 entries = deliveredOrders.map((o: any) => {
                     const subtotal = Number(o.subtotal || 0);
-                    const amount =
+                    const gross =
                         subtotal > 0
                             ? subtotal
                             : Math.max(
@@ -121,38 +140,52 @@ export class MerchantEarningsService {
                                       Number(o.delivery_fee || 0) -
                                       Number(o.service_fee || 0),
                               );
+                    const comm = Math.round(gross * (commissionPct / 100) * 100) / 100;
+                    const net = Math.max(0, Math.round((gross - comm) * 100) / 100);
                     const ts = new Date(o.settled_at || o.created_at).getTime();
-                    return { amount, createdAtMs: ts };
+                    return { netAmount: net, grossAmount: gross, commissionAmount: comm, createdAtMs: ts };
                 });
             }
         }
 
         let todayEarnings = 0;
+        let todayGrossEarnings = 0;
         let todayOrders = 0;
         let weekEarnings = 0;
+        let weekGrossEarnings = 0;
         let weekOrders = 0;
         let monthEarnings = 0;
+        let monthGrossEarnings = 0;
         let monthOrders = 0;
+        let allGrossEarnings = 0;
 
         for (const item of entries) {
             if (!Number.isFinite(item.createdAtMs)) continue;
+            allGrossEarnings += item.grossAmount;
             if (item.createdAtMs >= monthStartMs) {
-                monthEarnings += item.amount;
+                monthEarnings += item.netAmount;
+                monthGrossEarnings += item.grossAmount;
                 monthOrders += 1;
             }
             if (item.createdAtMs >= weekStartMs) {
-                weekEarnings += item.amount;
+                weekEarnings += item.netAmount;
+                weekGrossEarnings += item.grossAmount;
                 weekOrders += 1;
             }
             if (item.createdAtMs >= todayStartMs) {
-                todayEarnings += item.amount;
+                todayEarnings += item.netAmount;
+                todayGrossEarnings += item.grossAmount;
                 todayOrders += 1;
             }
         }
 
         todayEarnings = Number(todayEarnings.toFixed(2));
+        todayGrossEarnings = Number(todayGrossEarnings.toFixed(2));
         weekEarnings = Number(weekEarnings.toFixed(2));
+        weekGrossEarnings = Number(weekGrossEarnings.toFixed(2));
         monthEarnings = Number(monthEarnings.toFixed(2));
+        monthGrossEarnings = Number(monthGrossEarnings.toFixed(2));
+        allGrossEarnings = Number(allGrossEarnings.toFixed(2));
 
         const normalizedPeriod = String(period || 'all').toLowerCase();
         const filteredEarnings =
@@ -175,6 +208,16 @@ export class MerchantEarningsService {
 
         return {
             ...earnings,
+            commission_pct: commissionPct,
+            commissionPct,
+            gross_earnings: allGrossEarnings > 0 ? allGrossEarnings : Number(earnings.total_earnings || 0),
+            grossEarnings: allGrossEarnings > 0 ? allGrossEarnings : Number(earnings.total_earnings || 0),
+            today_gross_earnings: todayGrossEarnings,
+            todayGrossEarnings,
+            week_gross_earnings: weekGrossEarnings,
+            weekGrossEarnings,
+            month_gross_earnings: monthGrossEarnings,
+            monthGrossEarnings,
             today_earnings: todayEarnings,
             todayEarnings,
             week_earnings: weekEarnings,
