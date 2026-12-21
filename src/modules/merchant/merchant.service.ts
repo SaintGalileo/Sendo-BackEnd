@@ -575,7 +575,9 @@ export class MerchantOnboardingService {
         
         // This check depends on how supabase returns joined data, 
         // usually it's group.products.merchant_id
-        const groupMerchantId = (group.products as any)?.merchant_id;
+        const groupMerchantId = Array.isArray(group.products)
+            ? (group.products[0] as any)?.merchant_id
+            : (group.products as any)?.merchant_id;
         if (groupMerchantId !== merchantId) throw new Error('Access denied');
 
         const { error } = await supabase
@@ -597,7 +599,9 @@ export class MerchantOnboardingService {
 
         if (gError || !group) throw new Error('Extra group not found');
         
-        const groupMerchantId = (group.products as any)?.merchant_id;
+        const groupMerchantId = Array.isArray(group.products)
+            ? (group.products[0] as any)?.merchant_id
+            : (group.products as any)?.merchant_id;
         if (groupMerchantId !== merchantId) throw new Error('Access denied');
 
         const { data, error } = await supabase
@@ -620,7 +624,13 @@ export class MerchantOnboardingService {
 
         if (oError || !option) throw new Error('Extra option not found');
         
-        const optionMerchantId = (option.product_extra_groups as any)?.products?.merchant_id;
+        const joinedGroup = Array.isArray(option.product_extra_groups)
+            ? option.product_extra_groups[0]
+            : (option.product_extra_groups as any);
+        const joinedProduct = Array.isArray(joinedGroup?.products)
+            ? joinedGroup.products[0]
+            : joinedGroup?.products;
+        const optionMerchantId = joinedProduct?.merchant_id;
         if (optionMerchantId !== merchantId) throw new Error('Access denied');
 
         const { error } = await supabase
