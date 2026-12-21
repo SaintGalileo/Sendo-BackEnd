@@ -7,6 +7,17 @@ on:
     branches: [main]
 
 jobs:
+  release-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm run verify:release
+
   typecheck:
     runs-on: ubuntu-latest
     steps:
@@ -18,8 +29,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
 
-  # Unit tests only. The RLS and route suites under src/modules/eod/tests need a live database,
-  # so they are run by hand until a test database is wired into CI.
+  # Unit tests (no live database required).
   test:
     runs-on: ubuntu-latest
     steps:
@@ -29,4 +39,31 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npx vitest run unit lagosTime
+      - run: npx vitest run unit lagosTime src/common src/modules/admin
+
+  notify-broken-main:
+    if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [release-gate, typecheck, test]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open alert issue when main fails CI
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const sha = context.sha.slice(0, 7);
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `[URGENT] Broken push on main (${sha} by @${context.actor})`,
+              body: [
+                `A direct push or merge on \`main\` (\`${context.sha}\` by @${context.actor}) failed the release gate, typecheck, or unit tests.`,
+                ``,
+                `- Failing CI run: ${runUrl}`,
+                `- Action needed: revert or fix immediately before deploying.`,
+                ``,
+                `cc @litlEMPEROR`
+              ].join('\n'),
+            });

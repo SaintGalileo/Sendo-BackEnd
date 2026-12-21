@@ -5,7 +5,8 @@
     "main": "dist/server.js",
     "scripts": {
         "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
-        "build": "tsc",
+        "build": "node scripts/verify-release-gate.js && tsc",
+        "verify:release": "node scripts/verify-release-gate.js",
         "start": "node dist/server.js",
         "seed:admin": "ts-node --transpile-only src/scripts/seed_admin.ts",
         "seed:test-admin": "ts-node --transpile-only src/scripts/seed_test_admin.ts",
