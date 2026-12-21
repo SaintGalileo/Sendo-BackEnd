@@ -6,10 +6,10 @@ dotenv.config();
 
 async function testDistance() {
     // 1. Single-leg fee & courier earning assertions
-    await locationService.refreshPricing(true);
-    assert.strictEqual(locationService.calculateDeliveryFee(7.55, 'bike'), 1900, '7.55km by bike at ₦250/km should be ₦1,900');
-    assert.strictEqual(locationService.calculateCourierEarning(1900), 1710, '90% of ₦1,900 should be ₦1,710');
-    assert.strictEqual(locationService.calculateDeliveryFee(1, 'bike'), 500, 'Short trips are held at the ₦500 minimum');
+    assert.strictEqual(locationService.calculateDeliveryFee(2.5), 1000, '<= 3km should be ₦1,000');
+    assert.strictEqual(locationService.calculateCourierEarning(1000), 900, '90% of ₦1,000 should be ₦900');
+    assert.strictEqual(locationService.calculateDeliveryFee(7), 1800, '7km should be ₦1,800');
+    assert.strictEqual(locationService.calculateCourierEarning(1800), 1620, '90% of ₦1,800 should be ₦1,620');
 
     // 2. Two-leg trip (courier -> merchant -> customer in Lagos)
     const courier = { lat: 6.4969, lng: 3.3553 }; // Surulere
@@ -27,7 +27,7 @@ async function testDistance() {
         Math.abs(twoLeg.totalDistanceKm - (twoLeg.pickupDistanceKm + twoLeg.dropoffDistanceKm)) <= 0.02,
         'Total distance should equal pickup + dropoff',
     );
-    assert.ok(twoLeg.fee >= 500, 'Fee should be at least the ₦500 minimum');
+    assert.ok(twoLeg.fee >= 1000, 'Fee should be at least ₦1,000');
     assert.strictEqual(
         twoLeg.courierEarning,
         Math.round(twoLeg.fee * 0.9 * 100) / 100,

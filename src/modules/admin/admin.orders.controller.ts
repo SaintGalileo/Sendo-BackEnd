@@ -87,7 +87,6 @@ export class AdminOrdersController {
             delivery_lat: body.delivery_lat != null ? Number(body.delivery_lat) : undefined,
             delivery_lng: body.delivery_lng != null ? Number(body.delivery_lng) : undefined,
             courier_id: body.courier_id ? String(body.courier_id) : undefined,
-            vehicle_type: body.vehicle_type ? String(body.vehicle_type) : undefined,
         });
         return res.status(result.success ? 200 : 400).json(result);
     }

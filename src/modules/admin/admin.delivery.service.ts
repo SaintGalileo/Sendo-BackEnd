@@ -11,9 +11,6 @@ const DEFAULT_DELIVERY_CONFIG = {
     auto_assign_courier: false,
 };
 
-/** `vehicle_categories.base_fee` holds the vehicle's POS pickup fee. */
-const VEHICLE_FEE_LABELS = { base_fee: 'POS pickup fee', per_km_charge: 'Per-km charge' } as const;
-
 export class AdminDeliveryService {
     async getDeliveryConfig() {
         try {
@@ -103,7 +100,7 @@ export class AdminDeliveryService {
         for (const key of ['base_fee', 'per_km_charge'] as const) {
             if (input[key] === undefined || input[key] === '') continue;
             const n = Number(input[key]);
-            if (!Number.isFinite(n) || n < 0) return { success: false, message: `${VEHICLE_FEE_LABELS[key]} must be 0 or more` };
+            if (!Number.isFinite(n) || n < 0) return { success: false, message: `${key.replace(/_/g, ' ')} must be 0 or more` };
             row[key] = n;
         }
 
@@ -154,7 +151,7 @@ export class AdminDeliveryService {
         for (const key of ['base_fee', 'per_km_charge'] as const) {
             if (updates[key] === undefined) continue;
             const n = Number(updates[key]);
-            if (!Number.isFinite(n) || n < 0) return { success: false, message: `${VEHICLE_FEE_LABELS[key]} must be 0 or more` };
+            if (!Number.isFinite(n) || n < 0) return { success: false, message: `${key.replace(/_/g, ' ')} must be 0 or more` };
             patch[key] = n;
         }
         if (Object.keys(patch).length === 0) return { success: false, message: 'No fields to update' };
