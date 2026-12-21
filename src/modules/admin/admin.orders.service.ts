@@ -388,6 +388,7 @@ export class AdminOrdersService {
         delivery_lat?: number;
         delivery_lng?: number;
         courier_id?: string;
+        vehicle_type?: string;
     }) {
         try {
             const merchantIds = [
@@ -481,7 +482,7 @@ export class AdminOrdersService {
                 courierPoint,
                 stores,
                 customerPoint,
-                { posPickupFlatFee: true },
+                { posPickupFlatFee: true, vehicleType: input.vehicle_type ?? 'bike' },
             );
             const first = trip.orderedStores[0];
             return {
@@ -501,6 +502,7 @@ export class AdminOrdersService {
                     includes_courier_pickup: trip.includesPickupLeg,
                     used_pickup_flat_fee: Boolean(trip.usedPickupFlatFee),
                     pickup_flat_fee: trip.pickupFlatFee || 0,
+                    vehicle_type: input.vehicle_type ?? 'bike',
                     courier_id: resolvedCourierId,
                     address_label: addressLabel,
                     merchant_name: first?.name,

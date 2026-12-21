@@ -1,6 +1,7 @@
 import axios from 'axios';
 import dotenv from 'dotenv';
 import { SurgeCaps } from './utility.constants';
+import { roundToNearest50 } from '../../common/utils/deliveryPricing';
 
 dotenv.config();
 
@@ -66,7 +67,7 @@ export class SurgeService {
     applySurge(baseFee: number, surge: SurgeResult): number {
         const percentAmount = baseFee * (surge.percent / 100);
         const total = baseFee + percentAmount + surge.flat;
-        return Math.round(total / 100) * 100;
+        return roundToNearest50(total);
     }
 
     private async evaluateTraffic(origin: LatLng, destination: LatLng, reasons: string[]): Promise<number> {
