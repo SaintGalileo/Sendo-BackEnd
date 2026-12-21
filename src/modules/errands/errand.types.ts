@@ -34,6 +34,8 @@ export interface CreateErrandStopInput {
     storeId?: string | null;
     storeName: string;
     storeAddress?: string;
+    storeLat?: number;
+    storeLng?: number;
     shoppingList: ErrandShoppingItem[];
 }
 

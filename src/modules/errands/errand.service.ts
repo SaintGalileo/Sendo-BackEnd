@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { haversineDistanceKm } from '../../common/utils/geo.util';
 import { PaystackService } from '../payments/paystack.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SocketService } from '../notifications/socket.service';
@@ -162,7 +163,15 @@ export class ErrandService {
         return data || [];
     }
 
-    calculateQuote(vehicleType: ErrandVehicleType, stopsCount: number) {
+    calculateQuote(
+        vehicleType: ErrandVehicleType,
+        stopsCount: number,
+        coords?: {
+            deliveryLat?: number;
+            deliveryLng?: number;
+            stops?: Array<{ lat?: number; lng?: number }>;
+        },
+    ) {
         const count = Math.max(1, Math.floor(Number(stopsCount) || 1));
         const feePerStop =
             vehicleType === 'car' ? ERRAND_PRICING.CAR_FEE_PER_STOP : ERRAND_PRICING.BIKE_FEE_PER_STOP;
@@ -171,13 +180,46 @@ export class ErrandService {
             vehicleType === 'car'
                 ? ERRAND_PRICING.BASE_DELIVERY_FEE_CAR
                 : ERRAND_PRICING.BASE_DELIVERY_FEE_BIKE;
-        const deliveryFee = baseDelivery + Math.max(0, count - 1) * ERRAND_PRICING.EXTRA_STOP_DELIVERY_FEE;
+
+        let totalDistanceKm = 0;
+        const hasDeliveryCoords =
+            typeof coords?.deliveryLat === 'number' &&
+            typeof coords?.deliveryLng === 'number' &&
+            Number.isFinite(coords.deliveryLat) &&
+            Number.isFinite(coords.deliveryLng);
+
+        if (hasDeliveryCoords) {
+            const validStopCoords = (coords?.stops || []).filter(
+                (s) => typeof s?.lat === 'number' && typeof s?.lng === 'number',
+            ) as Array<{ lat: number; lng: number }>;
+
+            if (validStopCoords.length > 0) {
+                for (let i = 0; i < validStopCoords.length - 1; i++) {
+                    totalDistanceKm += haversineDistanceKm(validStopCoords[i], validStopCoords[i + 1]);
+                }
+                const lastStop = validStopCoords[validStopCoords.length - 1];
+                totalDistanceKm += haversineDistanceKm(lastStop, {
+                    lat: coords!.deliveryLat!,
+                    lng: coords!.deliveryLng!,
+                });
+            } else {
+                // Default 2.5 km leg when stop coordinates aren't geocoded yet
+                totalDistanceKm = 2.5 * count;
+            }
+        }
+
+        const roundedDistanceKm = Math.round(totalDistanceKm * 10) / 10;
+        const perKmRate = vehicleType === 'car' ? 150 : 100;
+        const distanceFee = Math.round(roundedDistanceKm * perKmRate);
+        const extraStopsFee = Math.max(0, count - 1) * ERRAND_PRICING.EXTRA_STOP_DELIVERY_FEE;
+        const deliveryFee = baseDelivery + distanceFee + extraStopsFee;
         const courierDeliveryCut = Math.round(deliveryFee * ERRAND_PRICING.COURIER_DELIVERY_CUT_RATE);
         const upfrontTotal = errandFee + deliveryFee;
 
         return {
             vehicleType,
             stopsCount: count,
+            distanceKm: roundedDistanceKm,
             errandFee,
             deliveryFee,
             courierDeliveryCut,
@@ -195,7 +237,11 @@ export class ErrandService {
             throw new Error('Delivery address is required.');
         }
 
-        const quote = this.calculateQuote(input.vehicleType, input.stops.length);
+        const quote = this.calculateQuote(input.vehicleType, input.stops.length, {
+            deliveryLat: input.deliveryLat,
+            deliveryLng: input.deliveryLng,
+            stops: input.stops.map((s) => ({ lat: s.storeLat, lng: s.storeLng })),
+        });
         const deliveryPin = this.generateDeliveryPin();
 
         const { data: order, error: orderErr } = await supabase

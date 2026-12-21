@@ -30,7 +30,11 @@ export class ErrandController {
         try {
             const vehicleType = req.body?.vehicleType === 'car' ? 'car' : 'bike';
             const stopsCount = Number(req.body?.stopsCount || 1);
-            const quote = errandService.calculateQuote(vehicleType, stopsCount);
+            const quote = errandService.calculateQuote(vehicleType, stopsCount, {
+                deliveryLat: typeof req.body?.deliveryLat === 'number' ? req.body.deliveryLat : undefined,
+                deliveryLng: typeof req.body?.deliveryLng === 'number' ? req.body.deliveryLng : undefined,
+                stops: Array.isArray(req.body?.stops) ? req.body.stops : undefined,
+            });
             res.json({ success: true, data: quote });
         } catch (err: any) {
             res.status(400).json({ success: false, message: err.message });
