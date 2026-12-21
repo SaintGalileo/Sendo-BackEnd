@@ -1,5 +1,5 @@
 /**
- * PDF rendering for GM exports (landscape A4, repeated headers, page-number footer).
+ * PDF rendering for MD exports (landscape A4, repeated headers, page-number footer).
  *
  * Fonts: pdfkit's built-in Helvetica only covers WinAnsi, which drops names such as "Enwọñọ".
  * The DejaVu Sans TTF files (dejavu-fonts-ttf, licence in its README) cover the full Latin
@@ -115,7 +115,7 @@ export function renderPdf(table: ExportTable): Promise<Buffer> {
     .fontSize(7)
     .fillColor('#4b5563')
     .text(
-      'Blank cells mean not submitted or not applicable. They are not zero. Missing = no record after the 8:00 PM West African Time cutoff.',
+      'Blank cells mean not submitted or not applicable. They are not zero. Missing = no record after 9:00 PM West African Time.',
       MARGIN,
       MARGIN + 32,
       { lineBreak: false },

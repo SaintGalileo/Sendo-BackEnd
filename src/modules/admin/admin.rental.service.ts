@@ -1,4 +1,9 @@
 import { supabase } from '../../config/supabase';
+import {
+    fetchRentalDashboardSummary,
+    fetchRentalTripsList,
+    type RentalReportQuery,
+} from './admin.rental.reports';
 
 type RentalProvider = {
     id: string;
@@ -6,6 +11,8 @@ type RentalProvider = {
     company?: string;
     email?: string;
     phone?: string;
+    city?: string;
+    state?: string;
     status?: string;
     created_at: string;
 };
@@ -16,6 +23,8 @@ type RentalVehicle = {
     name: string;
     category?: string;
     registration_no?: string;
+    city?: string;
+    state?: string;
     status?: string;
     created_at: string;
 };
@@ -38,100 +47,30 @@ export class AdminRentalService {
         return { success: true as const, message: 'Saved' };
     }
 
-    async getDashboard() {
+    async getDashboard(opts: { zone?: string; range?: string } = {}) {
         try {
-            const [ordersResult, salesResult] = await Promise.all([
-                supabase
-                    .from('orders')
-                    .select('id, status, total_amount, created_at, consumer_id, merchant_id, trip_type')
-                    .or('type.eq.rental,module.eq.rental')
-                    .limit(2000),
-                supabase
-                    .from('orders')
-                    .select('total_amount, created_at, status')
-                    .or('type.eq.rental,module.eq.rental')
-                    .in('status', ['delivered'])
-                    .order('created_at', { ascending: false })
-                    .limit(365),
-            ]);
-
-            const all = (!ordersResult.error && ordersResult.data) ? ordersResult.data : [];
-            const statusOf = (o: { order_status?: string; status?: string }) =>
-                o.status || o.order_status || '';
-
-            const pending = all.filter((o) => statusOf(o) === 'pending').length;
-            const ongoing = all.filter((o) =>
-                ['accepted', 'preparing', 'ready_for_pickup', 'picked_up', 'on_the_way'].includes(statusOf(o)),
-            ).length;
-            const completed = all.filter((o) => statusOf(o) === 'delivered').length;
-            const cancelled = all.filter((o) => statusOf(o) === 'cancelled').length;
-
-            const grossEarnings = all
-                .filter((o) => statusOf(o) === 'delivered')
-                .reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
-
-            const tripTypeOf = (o: { trip_type?: string }) =>
-                String(o.trip_type || '').toLowerCase();
-            const hourly = all.filter((o) => tripTypeOf(o).includes('hour')).length;
-            const distance = all.filter((o) => tripTypeOf(o).includes('distance')).length;
-            const perDay = all.filter((o) =>
-                tripTypeOf(o).includes('day') || tripTypeOf(o).includes('daily'),
-            ).length;
-            const typed = hourly + distance + perDay;
-            const remainder = Math.max(0, all.length - typed);
-
-            const dayMap: Record<string, number> = {};
-            for (const row of salesResult.data || []) {
-                const day = row.created_at?.slice(0, 10);
-                if (!day) continue;
-                dayMap[day] = (dayMap[day] || 0) + (Number(row.total_amount) || 0);
-            }
-            const salesSeries = Object.entries(dayMap)
-                .sort(([a], [b]) => a.localeCompare(b))
-                .map(([date, gross]) => ({ date, label: date.slice(5), gross }));
-
-            const customerCounts: Record<string, number> = {};
-            const providerCounts: Record<string, number> = {};
-            for (const o of all) {
-                if (o.consumer_id) customerCounts[o.consumer_id] = (customerCounts[o.consumer_id] || 0) + 1;
-                if (o.merchant_id) providerCounts[o.merchant_id] = (providerCounts[o.merchant_id] || 0) + 1;
-            }
-            const topCustomers = Object.entries(customerCounts)
-                .sort((a, b) => b[1] - a[1])
-                .slice(0, 5)
-                .map(([id, trips]) => ({ id, name: `Customer ${String(id).slice(0, 6)}`, trips }));
-            const topProviders = Object.entries(providerCounts)
-                .sort((a, b) => b[1] - a[1])
-                .slice(0, 5)
-                .map(([id, trips]) => ({ id, name: `Provider ${String(id).slice(0, 6)}`, trips }));
-
+            return await fetchRentalDashboardSummary(opts);
+        } catch (e: any) {
             return {
-                success: true,
-                data: {
-                    total_trips: all.length,
-                    trip_status: { pending, ongoing, completed, cancelled },
-                    gross_earnings: grossEarnings,
-                    hourly_trips: hourly || (remainder > 0 ? 0 : 0),
-                    distance_trips: distance,
-                    per_day_trips: perDay,
-                    top_customers: topCustomers,
-                    top_providers: topProviders,
-                    salesSeries,
-                },
-            };
-        } catch {
-            return {
-                success: true,
+                success: false,
+                message: e?.message || 'Failed to load rental dashboard',
                 data: {
                     total_trips: 0,
                     trip_status: { pending: 0, ongoing: 0, completed: 0, cancelled: 0 },
+                    total_providers: 0,
+                    total_vehicles: 0,
                     gross_earnings: 0,
+                    admin_commission: 0,
+                    provider_earnings: 0,
                     hourly_trips: 0,
                     distance_trips: 0,
                     per_day_trips: 0,
+                    other_trips: 0,
                     top_customers: [],
                     top_providers: [],
                     salesSeries: [],
+                    zone: opts.zone || 'all',
+                    range: opts.range || 'year',
                 },
             };
         }
@@ -153,6 +92,8 @@ export class AdminRentalService {
             company: String(body.company || '').trim() || undefined,
             email: String(body.email || '').trim() || undefined,
             phone: String(body.phone || '').trim() || undefined,
+            city: String(body.city || '').trim() || undefined,
+            state: String(body.state || '').trim() || undefined,
             status: String(body.status || 'active'),
             created_at: new Date().toISOString(),
         };
@@ -178,6 +119,8 @@ export class AdminRentalService {
             name,
             category: String(body.category || '').trim() || undefined,
             registration_no: String(body.registration_no || '').trim() || undefined,
+            city: String(body.city || '').trim() || undefined,
+            state: String(body.state || '').trim() || undefined,
             status: String(body.status || 'active'),
             created_at: new Date().toISOString(),
         };
@@ -227,6 +170,8 @@ export class AdminRentalService {
             company: body.company !== undefined ? String(body.company || '').trim() || undefined : list[idx].company,
             email: body.email !== undefined ? String(body.email || '').trim() || undefined : list[idx].email,
             phone: body.phone !== undefined ? String(body.phone || '').trim() || undefined : list[idx].phone,
+            city: body.city !== undefined ? String(body.city || '').trim() || undefined : list[idx].city,
+            state: body.state !== undefined ? String(body.state || '').trim() || undefined : list[idx].state,
             status: body.status !== undefined ? String(body.status || 'active') : list[idx].status,
         };
         list[idx] = updated;
@@ -308,6 +253,8 @@ export class AdminRentalService {
                 body.registration_no !== undefined
                     ? String(body.registration_no || '').trim() || undefined
                     : list[idx].registration_no,
+            city: body.city !== undefined ? String(body.city || '').trim() || undefined : list[idx].city,
+            state: body.state !== undefined ? String(body.state || '').trim() || undefined : list[idx].state,
             status: body.status !== undefined ? String(body.status || 'active') : list[idx].status,
         };
         list[idx] = updated;
@@ -353,29 +300,13 @@ export class AdminRentalService {
         return { success: true, message: 'Vehicle deleted', data: null };
     }
 
-    async listTrips(status?: string) {
+    async listTrips(queryOrStatus?: RentalReportQuery | string) {
         try {
-            let query = supabase
-                .from('orders')
-                .select('id, status, total_amount, total_price, created_at, consumer_id, merchant_id, trip_type, type, module')
-                .or('type.eq.rental,module.eq.rental')
-                .order('created_at', { ascending: false })
-                .limit(500);
-            const { data, error } = await query;
-            if (error) return { success: false, message: error.message, data: null };
-            const statusOf = (o: { status?: string }) => String(o.status || '').toLowerCase();
-            let rows = data || [];
-            if (status && status !== 'all') {
-                const s = status.toLowerCase();
-                if (s === 'pending') rows = rows.filter((o) => statusOf(o) === 'pending');
-                else if (s === 'ongoing') {
-                    rows = rows.filter((o) =>
-                        ['accepted', 'preparing', 'ready_for_pickup', 'picked_up', 'on_the_way'].includes(statusOf(o)),
-                    );
-                } else if (s === 'completed') rows = rows.filter((o) => statusOf(o) === 'delivered');
-                else if (s === 'cancelled') rows = rows.filter((o) => statusOf(o) === 'cancelled');
-            }
-            return { success: true, data: rows };
+            const query: RentalReportQuery =
+                !queryOrStatus || typeof queryOrStatus === 'string'
+                    ? { status: queryOrStatus }
+                    : queryOrStatus;
+            return await fetchRentalTripsList(query);
         } catch (e: any) {
             return { success: false, message: e?.message || 'Failed to list trips', data: null };
         }

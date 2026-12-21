@@ -30,7 +30,7 @@ describe('weekly_reports: owner access', () => {
     await asUser(db, 'uyo');
     const res = await db.query<{ id: string; version: number; status: string; submitted_at: string | null; city: string }>(
       `INSERT INTO public.weekly_reports
-         (user_id, week_start_date, couriers_verified, instagram_post_count, instagram_links, slowed_progress)
+         (user_id, week_start_date, couriers_verified, social_media_post_count, social_media_links, slowed_progress)
        VALUES ($1, $2, 12, 2, ARRAY['https://www.instagram.com/p/abc123/'], 'Rain delayed visits')
        RETURNING id, version, status, submitted_at, city`,
       [USERS.uyo, WEEK],
@@ -134,7 +134,7 @@ describe('weekly_reports: owner access', () => {
     expect(res.rows[0].city).toBeNull();
   });
 
-  it('City Admins cannot read or update each other reports; the GM reads all', async () => {
+  it('City Admins cannot read or update each other reports; the MD reads all', async () => {
     await asUser(db, 'calabar');
     const seen = await db.query(`SELECT id FROM public.weekly_reports WHERE id = $1`, [uyoReportId]);
     expect(seen.rows).toHaveLength(0);
@@ -158,7 +158,7 @@ describe('weekly_reports: owner access', () => {
 
 describe('eod_pulse_week_rollups and eod_orders_completed', () => {
   it('seeds daily pulses for the reporting week', async () => {
-    // A roster member records only today, so the earlier days of this week are entered by the GM (a late entry).
+    // A roster member records only today, so the earlier days of this week are entered by the MD (a late entry).
     await asUser(db, 'gm');
     await db.query(
       `INSERT INTO public.daily_pulses (user_id, report_date, merchants_contacted, merchants_signed_up, couriers_contacted, couriers_recruited, issues_faced)
@@ -227,7 +227,7 @@ describe('eod_pulse_week_rollups and eod_orders_completed', () => {
     expect(res.rows[0].merchants_contacted).toBe(13);
   });
 
-  it('City Admin sees only their own roll-up; the GM sees every team roll-up for the week', async () => {
+  it('City Admin sees only their own roll-up; the MD sees every team roll-up for the week', async () => {
     await asUser(db, 'uyo');
     const own = await db.query<{ user_id: string }>(
       `SELECT user_id FROM public.eod_pulse_week_rollups WHERE week_start_date = $1`,
@@ -257,10 +257,10 @@ describe('eod_pulse_week_rollups and eod_orders_completed', () => {
   });
 });
 
-describe('weekly_reports: a finished week is locked to the GM', () => {
+describe('weekly_reports: a finished week is locked to the MD', () => {
   const LAST_WEEK = addDays(THIS_MONDAY, -7);
 
-  it('the GM records a late report for a City Admin', async () => {
+  it('the MD records a late report for a City Admin', async () => {
     await asUser(db, 'gm');
     const res = await db.query<{ id: string }>(
       `INSERT INTO public.weekly_reports (user_id, week_start_date, couriers_verified) VALUES ($1, $2, 7) RETURNING id`,
@@ -286,10 +286,10 @@ describe('weekly_reports: a finished week is locked to the GM', () => {
     ).rejects.toThrow(/This week is over/);
   });
 
-  it('the GM still corrects that week', async () => {
+  it('the MD still corrects that week', async () => {
     await asUser(db, 'gm');
     const edit = await db.query(
-      `UPDATE public.weekly_reports SET slowed_progress = 'Corrected by GM' WHERE user_id = $1 AND week_start_date = $2`,
+      `UPDATE public.weekly_reports SET slowed_progress = 'Corrected by MD' WHERE user_id = $1 AND week_start_date = $2`,
       [USERS.uyo, LAST_WEEK],
     );
     expect(edit.affectedRows).toBe(1);
@@ -325,7 +325,7 @@ describe('eod_orders_completed: Africa/Lagos boundaries and access', () => {
     `);
   });
 
-  it('the GM counts delivered orders for a city using Lagos calendar days', async () => {
+  it('the MD counts delivered orders for a city using Lagos calendar days', async () => {
     await asUser(db, 'gm');
     const res = await db.query<{ n: number }>(`SELECT public.eod_orders_completed('Uyo', $1, $2) AS n`, [
       RANGE_FROM,

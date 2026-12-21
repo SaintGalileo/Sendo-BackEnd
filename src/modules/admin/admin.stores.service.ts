@@ -2,13 +2,32 @@ import axios from 'axios';
 import { supabase } from '../../config/supabase';
 import { EmailService } from '../notifications/email.service';
 import { moduleToMerchantTypes, COMMERCIAL_MERCHANT_TYPES } from './moduleMerchantTypes';
+import { inspectionBlocksVerification } from '../../common/utils/kyc';
 import { normalizeScope } from './admin.scope';
+import {
+    defaultServiceAreas,
+    geocodeAddress,
+    isValidTimezone,
+    normalizeCategories,
+    normalizeServiceAreas,
+    normalizeStateName,
+    parseFulfillmentMode,
+} from '../../common/utils/merchantLocation';
 import {
     type AuditActor,
     requireAuditReason,
     sanitizeForAudit,
     writeAuditLog,
 } from './admin.audit';
+import { MerchantOnboardingService } from '../merchant/merchant.service';
+import { WalletService } from '../payments/wallet.service';
+import { SeerBitService } from '../payments/seerbit.service';
+import { maskAccountNumber } from '../../common/utils/bankChange';
+import { isTestMerchant } from './admin.testAccounts';
+
+const merchantOnboarding = new MerchantOnboardingService();
+const walletService = new WalletService();
+const seerbitService = new SeerBitService();
 
 interface ListFilters {
     search?: string;
@@ -53,6 +72,13 @@ interface CreateStoreInput {
     delivery_radius?: number | null;
     preparation_time?: string | null;
     delivery_fee?: number | null;
+    // Location and fulfilment, same shape as the vendor app
+    area?: string | null;
+    service_areas?: unknown;
+    categories?: unknown;
+    fulfillment_modes?: string | null;
+    secondary_phone?: string | null;
+    timezone?: string | null;
 }
 
 function isVerificationComplete(row: Record<string, any>): { ok: boolean; missing: string[] } {
@@ -155,8 +181,30 @@ export class AdminStoresService {
             userId = newUser.id as string;
         }
 
-        const lat = input.latitude != null ? Number(input.latitude) : null;
-        const lng = input.longitude != null ? Number(input.longitude) : null;
+        const state = normalizeStateName(input.state);
+        const city = (input.city || '').trim() || null;
+        const area = (input.area || '').trim() || null;
+
+        let lat = input.latitude != null ? Number(input.latitude) : null;
+        let lng = input.longitude != null ? Number(input.longitude) : null;
+        const warnings: string[] = [];
+        if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+            // No map pin: look the address up so dispatch still has coordinates.
+            const found = await geocodeAddress({ address: input.address, area, city, state });
+            if (found) {
+                lat = found.latitude;
+                lng = found.longitude;
+            } else {
+                lat = null;
+                lng = null;
+                warnings.push('The address could not be placed on the map. Pin the merchant before verifying it.');
+            }
+        }
+
+        const fulfillment =
+            parseFulfillmentMode(input.fulfillment_modes) ?? (input.is_pickup_only ? 'pickup' : 'delivery');
+        const timezone = isValidTimezone(input.timezone) ? String(input.timezone).trim() : 'Africa/Lagos';
+        const serviceAreas = normalizeServiceAreas(input.service_areas);
 
         const { data, error } = await supabase
             .from('merchants')
@@ -170,13 +218,21 @@ export class AdminStoresService {
                     status,
                     phone,
                     contact_email: email,
+                    secondary_phone: (input.secondary_phone || '').trim() || null,
                     address: input.address || null,
-                    city: input.city || null,
-                    state: input.state || null,
+                    city,
+                    state,
+                    area,
                     postal_code: input.postal_code || null,
                     country: input.country || null,
-                    latitude: Number.isFinite(lat as number) ? lat : null,
-                    longitude: Number.isFinite(lng as number) ? lng : null,
+                    service_areas: serviceAreas.length
+                        ? serviceAreas
+                        : defaultServiceAreas({ state, city, area, country: input.country }),
+                    categories: normalizeCategories(input.categories, type),
+                    fulfillment_modes: fulfillment,
+                    timezone,
+                    latitude: lat,
+                    longitude: lng,
                     logo_url: input.logo_url || null,
                     banner_url: input.banner_url || null,
                     description: input.description || null,
@@ -184,10 +240,13 @@ export class AdminStoresService {
                     closing_time: closingTime,
                     active_days: input.active_days ?? undefined,
                     off_days: input.off_days ?? undefined,
-                    is_pickup_only: input.is_pickup_only ?? undefined,
+                    is_pickup_only: fulfillment === 'pickup',
                     delivery_radius: input.delivery_radius ?? undefined,
                     preparation_time: input.preparation_time ?? undefined,
                     delivery_fee: input.delivery_fee ?? undefined,
+                    // Keep the verification flags in step with the requested status.
+                    verification_status: status === 'verified' ? 'verified' : 'unverified',
+                    verified: status === 'verified',
                     verified_at: status === 'verified' ? new Date().toISOString() : null,
                 },
             ])
@@ -209,7 +268,7 @@ export class AdminStoresService {
                 actor: audit.actor,
             });
         }
-        return { success: true, message: 'Merchant created', data };
+        return { success: true, message: 'Merchant created', data, warnings };
     }
 
     async listStores(filters: ListFilters) {
@@ -254,11 +313,198 @@ export class AdminStoresService {
         const { data, error, count } = await query;
         if (error) return { success: false, message: error.message, data: null };
 
+        const rows = (data || []).map((row: any) => ({
+            ...row,
+            is_test:
+                row.is_test === true ||
+                String(row.description || '').includes('[TEST ACCOUNT]') ||
+                isTestMerchant(row.id, row.name),
+        }));
+
         return {
             success: true,
-            data,
+            data: rows,
             pagination: { page, limit, total: count || 0, totalPages: Math.ceil((count || 0) / limit) },
         };
+    }
+
+    /** Read-only finance view for one store: earnings balance, wallet activity, withdrawals, and discount. */
+    async getStoreFinance(id: string) {
+        const { data: store, error: storeErr } = await supabase
+            .from('merchants')
+            .select(
+                'id, user_id, discount, bank_name, bank_code, account_number, account_name, payout_account',
+            )
+            .eq('id', id)
+            .maybeSingle();
+        if (storeErr) return { success: false, message: storeErr.message, data: null };
+        if (!store) return { success: false, message: 'Store not found', data: null };
+
+        const [earningsRes, withdrawalsRes, walletRes, pendingChangeRes] = await Promise.all([
+            supabase
+                .from('merchant_earnings')
+                .select('total_earnings, current_balance, updated_at')
+                .eq('merchant_id', id)
+                .maybeSingle(),
+            supabase
+                .from('withdrawal_requests')
+                .select('id, amount, status, bank_name, account_number, account_name, rejection_reason, created_at, updated_at')
+                .eq('merchant_id', id)
+                .order('created_at', { ascending: false })
+                .limit(50),
+            store.user_id
+                ? supabase
+                      .from('wallets')
+                      .select('id, balance, virtual_account_number, virtual_account_bank, virtual_account_name, virtual_account_reference')
+                      .eq('user_id', store.user_id)
+                      .maybeSingle()
+                : Promise.resolve({ data: null, error: null }),
+            supabase
+                .from('bank_account_change_requests')
+                .select('id, status, new_bank_name, new_bank_code, new_account_number, new_account_name, created_at')
+                .eq('owner_type', 'merchant')
+                .eq('owner_id', id)
+                .eq('status', 'pending')
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle(),
+        ]);
+
+        if (earningsRes.error) return { success: false, message: earningsRes.error.message, data: null };
+        if (withdrawalsRes.error) return { success: false, message: withdrawalsRes.error.message, data: null };
+        if (walletRes.error) return { success: false, message: walletRes.error.message, data: null };
+
+        let transactions: unknown[] = [];
+        if (walletRes.data?.id) {
+            const { data: txRows, error: txErr } = await supabase
+                .from('wallet_transactions')
+                .select('id, amount, type, description, order_id, created_at')
+                .eq('wallet_id', walletRes.data.id)
+                .order('created_at', { ascending: false })
+                .limit(50);
+            if (txErr) return { success: false, message: txErr.message, data: null };
+            transactions = txRows || [];
+        }
+
+        const payout = store as Record<string, unknown>;
+        const nested = (payout.payout_account || {}) as Record<string, unknown>;
+        const currentBank = {
+            bank_name: (payout.bank_name ?? nested.bank_name ?? null) as string | null,
+            bank_code: (payout.bank_code ?? nested.bank_code ?? null) as string | null,
+            account_number: (payout.account_number ?? nested.account_number ?? null) as string | null,
+            account_name: (payout.account_name ?? nested.account_name ?? null) as string | null,
+        };
+
+        const w = walletRes.data as Record<string, unknown> | null;
+        const virtualAccount = w
+            ? {
+                  bank_name: (w.virtual_account_bank as string) || null,
+                  account_number: (w.virtual_account_number as string) || null,
+                  account_name: (w.virtual_account_name as string) || null,
+                  reference: (w.virtual_account_reference as string) || null,
+              }
+            : null;
+
+        const pendingRow = pendingChangeRes.data as Record<string, unknown> | null;
+
+        return {
+            success: true,
+            message: 'Store finance loaded',
+            data: {
+                discount: Number(store.discount || 0),
+                earnings: earningsRes.data,
+                wallet: walletRes.data ? { balance: Number(walletRes.data.balance || 0) } : null,
+                virtual_account: virtualAccount,
+                payout_bank: {
+                    ...currentBank,
+                    account_number_masked: maskAccountNumber(currentBank.account_number),
+                },
+                pending_bank_change: pendingRow
+                    ? {
+                          id: pendingRow.id,
+                          status: pendingRow.status,
+                          bank_name: pendingRow.new_bank_name,
+                          account_number_masked: maskAccountNumber(
+                              pendingRow.new_account_number as string | null | undefined,
+                          ),
+                          account_name: pendingRow.new_account_name,
+                          created_at: pendingRow.created_at,
+                      }
+                    : null,
+                transactions,
+                withdrawals: withdrawalsRes.data || [],
+            },
+        };
+    }
+
+    async resolveStorePayoutAccount(accountNumber: string, bankCode: string) {
+        const resolved = await seerbitService.resolveAccount(
+            accountNumber.toString().trim(),
+            bankCode.toString().trim(),
+        );
+        if (!resolved) {
+            return { success: false, message: 'Could not resolve bank account', data: null };
+        }
+        return { success: true, message: 'Account resolved', data: resolved };
+    }
+
+    async setStorePayoutBank(
+        id: string,
+        details: { bankName: string; bankCode: string; accountNumber: string; accountName: string },
+        audit: { actor: AuditActor; reason: string },
+    ) {
+        const reason = requireAuditReason(audit.reason);
+        if (!reason) {
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
+        }
+        const updated = await merchantOnboarding.savePayoutAccount(id, details, audit.actor.id);
+        await writeAuditLog({
+            action: 'update',
+            entityType: 'merchant',
+            entityId: id,
+            entityLabel: updated.name || id,
+            reason,
+            after: sanitizeForAudit({
+                bank_name: details.bankName,
+                account_number: maskAccountNumber(details.accountNumber),
+                account_name: details.accountName,
+                pending_bank_change: (updated as any).pending_bank_change,
+            }),
+            actor: audit.actor,
+        }).catch(() => {});
+        return {
+            success: true,
+            message: (updated as any).pending_bank_change
+                ? 'Bank change submitted for review'
+                : 'Payout bank updated',
+            data: updated,
+        };
+    }
+
+    async refreshStoreVirtualAccount(id: string, audit: { actor: AuditActor; reason: string }) {
+        const reason = requireAuditReason(audit.reason);
+        if (!reason) {
+            return { success: false, message: 'A note is required (min 3 characters)', data: null };
+        }
+        const { data: store, error } = await supabase
+            .from('merchants')
+            .select('id, name, user_id')
+            .eq('id', id)
+            .maybeSingle();
+        if (error || !store?.user_id) {
+            return { success: false, message: error?.message || 'Store not found', data: null };
+        }
+        const wallet = await walletService.refreshVirtualAccount(store.user_id);
+        await writeAuditLog({
+            action: 'update',
+            entityType: 'merchant',
+            entityId: id,
+            entityLabel: store.name || id,
+            reason,
+            after: sanitizeForAudit({ wallet_id: wallet?.id }),
+            actor: audit.actor,
+        }).catch(() => {});
+        return { success: true, message: 'Virtual account refreshed', data: wallet };
     }
 
     async getStore(id: string) {
@@ -334,6 +580,8 @@ export class AdminStoresService {
         const updates: Record<string, unknown> = {};
         const isVerifyAction = normalized === 'verified' || normalized === 'active' || normalized === 'approved';
         const wasAlreadyVerified = Boolean(existing.verified_at) || String(existing.status || '').toLowerCase() === 'verified';
+        // Set when an admin force-verifies a store that has not passed the KYC checks.
+        let forcedReason: string | null = null;
 
         if (isVerifyAction) {
             if (!existing.verified_at && !force) {
@@ -342,6 +590,28 @@ export class AdminStoresService {
                     return {
                         success: false,
                         message: `Cannot verify — missing: ${check.missing.join(', ')}`,
+                        data: null,
+                    };
+                }
+            }
+            if (!existing.verified_at && !force) {
+                // A merchant with a physical store is verified after its inspection is completed.
+                const { data: kycRow } = await supabase
+                    .from('merchant_verifications')
+                    .select('has_physical_store, inspection_status')
+                    .eq('merchant_id', id)
+                    .order('created_at', { ascending: false })
+                    .limit(1)
+                    .maybeSingle();
+                const blocked = inspectionBlocksVerification(kycRow);
+                if (blocked) return { success: false, message: blocked, data: null };
+            }
+            if (!existing.verified_at && force) {
+                forcedReason = requireAuditReason(reason) || requireAuditReason(audit?.reason);
+                if (!forcedReason) {
+                    return {
+                        success: false,
+                        message: 'Forcing verification requires a reason (min 3 characters)',
                         data: null,
                     };
                 }
@@ -360,6 +630,11 @@ export class AdminStoresService {
             updates.verification_status = 'rejected';
             updates.verified = false;
             updates.verification_rejection_reason = why;
+        } else if (normalized === 'unverified') {
+            // Revoking verification must clear both flags together (see merchants_verified_matches_status).
+            updates.status = 'unverified';
+            updates.verification_status = 'unverified';
+            updates.verified = false;
         } else if (normalized === 'suspended') {
             const why = requireAuditReason(reason);
             if (!why) {
@@ -405,10 +680,20 @@ export class AdminStoresService {
 
         if (error) return { success: false, message: error.message, data: null };
 
+        // Keep the KYC record in step with the store decision so the admin sees one truth.
+        if (isVerifyAction) {
+            await this.syncMerchantVerification(id, 'verified', null);
+        } else if (normalized === 'rejected' || normalized === 'denied') {
+            await this.syncMerchantVerification(id, 'rejected', requireAuditReason(reason));
+        }
+
         if (audit?.actor) {
             const auditReason =
-                normalized === 'suspended' || normalized === 'rejected' || normalized === 'denied'
-                    ? requireAuditReason(reason)
+                forcedReason ||
+                normalized === 'suspended' ||
+                normalized === 'rejected' ||
+                normalized === 'denied'
+                    ? forcedReason || requireAuditReason(reason)
                     : requireAuditReason(audit.reason) || 'Status updated via admin';
             if (auditReason) {
                 await writeAuditLog({
@@ -431,6 +716,45 @@ export class AdminStoresService {
         }
 
         return { success: true, message: 'Store status updated', data };
+    }
+
+    /**
+     * Mirror a store decision onto its newest merchant_verifications (KYC) row.
+     * Non-blocking: the store status change has already been committed.
+     */
+    private async syncMerchantVerification(
+        merchantId: string,
+        status: 'verified' | 'rejected',
+        rejectionReason: string | null,
+    ): Promise<void> {
+        try {
+            const { data: latest, error: findErr } = await supabase
+                .from('merchant_verifications')
+                .select('id')
+                .eq('merchant_id', merchantId)
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+
+            if (findErr) {
+                console.warn('[syncMerchantVerification] lookup failed:', findErr.message);
+                return;
+            }
+            if (!latest) return; // store was created by admin without a KYC submission
+
+            const { error: updErr } = await supabase
+                .from('merchant_verifications')
+                .update({
+                    status,
+                    rejection_reason: status === 'rejected' ? rejectionReason : null,
+                    updated_at: new Date().toISOString(),
+                })
+                .eq('id', latest.id);
+
+            if (updErr) console.warn('[syncMerchantVerification] update failed:', updErr.message);
+        } catch (err: any) {
+            console.warn('[syncMerchantVerification] unexpected error:', err?.message || err);
+        }
     }
 
     private async notifyMerchantVerified(store: any): Promise<void> {
@@ -509,7 +833,7 @@ export class AdminStoresService {
             'name', 'type', 'status', 'first_name', 'last_name', 'phone', 'contact_email',
             'address', 'city', 'state', 'postal_code', 'country', 'description',
             'logo_url', 'banner_url', 'opening_time', 'closing_time',
-            'verification_rejection_reason',
+            'verification_rejection_reason', 'area', 'secondary_phone',
         ] as const;
         for (const key of stringFields) {
             if (updates[key] !== undefined) {
@@ -528,6 +852,13 @@ export class AdminStoresService {
             const n = Number(updates.longitude);
             patch.longitude = Number.isFinite(n) ? n : null;
         }
+        if (updates.discount !== undefined) {
+            const d = Number(updates.discount);
+            if (!Number.isFinite(d) || d < 0 || d > 100) {
+                return { success: false, message: 'Discount must be a number from 0 to 100', data: null };
+            }
+            patch.discount = Math.round(d * 100) / 100;
+        }
         if (updates.delivery_radius !== undefined) {
             patch.delivery_radius = Number(updates.delivery_radius) || null;
         }
@@ -544,6 +875,22 @@ export class AdminStoresService {
                 patch.fulfillment_modes = mode;
                 patch.is_pickup_only = mode === 'pickup';
             }
+        }
+        if (updates.state !== undefined) patch.state = normalizeStateName(updates.state);
+        if (updates.service_areas !== undefined) patch.service_areas = normalizeServiceAreas(updates.service_areas);
+        if (updates.categories !== undefined) {
+            const categories = normalizeCategories(updates.categories);
+            if (categories.length > 0) {
+                patch.categories = categories;
+                // `type` stays in step with the first category, like the vendor app.
+                if (updates.type === undefined) patch.type = categories[0];
+            }
+        }
+        if (updates.timezone !== undefined) {
+            if (!isValidTimezone(updates.timezone)) {
+                return { success: false, message: 'timezone must be a valid IANA zone, e.g. Africa/Lagos', data: null };
+            }
+            patch.timezone = String(updates.timezone).trim();
         }
         if (updates.is_online !== undefined) patch.is_online = Boolean(updates.is_online);
         if (updates.active_days !== undefined) patch.active_days = updates.active_days;
@@ -562,6 +909,25 @@ export class AdminStoresService {
 
         if (Object.keys(patch).length === 0) {
             return { success: false, message: 'No fields to update', data: null };
+        }
+
+        const warnings: string[] = [];
+        const nextLat = patch.latitude !== undefined ? patch.latitude : existing.latitude;
+        const nextLng = patch.longitude !== undefined ? patch.longitude : existing.longitude;
+        if (nextLat == null || nextLng == null) {
+            // Still no pin after this edit: look the address up instead of leaving the merchant unreachable.
+            const found = await geocodeAddress({
+                address: (patch.address as string | null | undefined) ?? existing.address,
+                area: (patch.area as string | null | undefined) ?? existing.area,
+                city: (patch.city as string | null | undefined) ?? existing.city,
+                state: (patch.state as string | null | undefined) ?? existing.state,
+            });
+            if (found) {
+                patch.latitude = found.latitude;
+                patch.longitude = found.longitude;
+            } else {
+                warnings.push('The address could not be placed on the map. Pin the merchant before verifying it.');
+            }
         }
 
         patch.updated_at = new Date().toISOString();
@@ -589,7 +955,7 @@ export class AdminStoresService {
             actor: audit.actor,
         });
 
-        return { success: true, message: 'Merchant updated', data };
+        return { success: true, message: 'Merchant updated', data, warnings };
     }
 
     async deleteStore(id: string, audit: { actor: AuditActor; reason: string }) {

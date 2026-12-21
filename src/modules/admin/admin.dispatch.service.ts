@@ -1,8 +1,11 @@
 import { supabase } from '../../config/supabase';
+import { MAX_ACTIVE_COURIER_ORDERS } from '../../common/constants/dispatch';
+import { courierAssignmentBlockedMessage } from '../../common/utils/courierStatus';
 import { SocketService } from '../notifications/socket.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { OrderStatus } from '../../common/constants/orderStatus';
 import { locationService, parseLatLng } from '../orders/location.service';
+import { AuditActor, writeAuditLog } from './admin.audit';
 
 const ORDER_SELECT = `
     *,
@@ -441,12 +444,19 @@ export class AdminDispatchService {
     async assignCourier(orderId: string, courierId: string) {
         const { data: courier, error: courierError } = await supabase
             .from('couriers')
-            .select('id, user_id, name, is_online')
+            .select('id, user_id, name, is_online, vehicle_type, status')
             .eq('id', courierId)
             .single();
 
         if (courierError || !courier) {
             return { success: false, message: 'Courier not found' };
+        }
+
+        const blocked = courierAssignmentBlockedMessage(
+            (courier as any).verification_status ?? (courier as any).status,
+        );
+        if (blocked) {
+            return { success: false, message: blocked };
         }
 
         const { data: order, error: orderError } = await supabase
@@ -481,10 +491,10 @@ export class AdminDispatchService {
         if (countError) {
             return { success: false, message: countError.message };
         }
-        if ((activeCount || 0) >= 3) {
+        if ((activeCount || 0) >= MAX_ACTIVE_COURIER_ORDERS) {
             return {
                 success: false,
-                message: 'Courier already has the maximum of 3 active orders',
+                message: `Courier already has the maximum of ${MAX_ACTIVE_COURIER_ORDERS} active orders`,
             };
         }
 
@@ -521,7 +531,7 @@ export class AdminDispatchService {
                 courierPoint,
                 merchantPoint,
                 customerPoint,
-                { useCache: false },
+                { useCache: false, vehicleType: (courier as any).vehicle_type },
             );
             const effectiveFee = Math.max(trip.fee, Number((order as any).delivery_fee || 0));
             const courierEarning = locationService.calculateCourierEarning(effectiveFee);
@@ -593,6 +603,77 @@ export class AdminDispatchService {
             message: 'Courier assigned successfully',
             data: shapeOrderRow(shapedInput),
         };
+    }
+
+    private canUnassignCourier(status: string) {
+        return (ACCEPTED_BY_COURIER_STATUSES as readonly string[]).includes(status);
+    }
+
+    async unassignCourier(orderId: string, audit?: { actor: AuditActor; reason: string }) {
+        const { data: order, error } = await supabase
+            .from('orders')
+            .select('id, order_number, status, courier_id')
+            .eq('id', orderId)
+            .single();
+
+        if (error || !order) {
+            return { success: false, message: 'Order not found' };
+        }
+        if (!order.courier_id) {
+            return { success: false, message: 'No courier is assigned to this order' };
+        }
+        if (!this.canUnassignCourier(String(order.status))) {
+            return { success: false, message: 'Cannot unassign a courier after pickup has started' };
+        }
+
+        const previousCourierId = order.courier_id;
+        const { data, error: updErr } = await supabase
+            .from('orders')
+            .update({ courier_id: null })
+            .eq('id', orderId)
+            .select()
+            .single();
+
+        if (updErr) {
+            return { success: false, message: updErr.message };
+        }
+
+        if (audit?.actor && audit.reason) {
+            await writeAuditLog({
+                action: 'update',
+                entityType: 'order',
+                entityId: orderId,
+                entityLabel: order.order_number || orderId,
+                reason: audit.reason,
+                before: { courier_id: previousCourierId },
+                after: { courier_id: null },
+                actor: audit.actor,
+            }).catch(() => undefined);
+        }
+
+        return { success: true, message: 'Courier unassigned', data: shapeOrderRow(data as Record<string, unknown>) };
+    }
+
+    async reassignCourier(orderId: string, courierId: string, audit?: { actor: AuditActor; reason: string }) {
+        const { data: order } = await supabase
+            .from('orders')
+            .select('id, courier_id, status')
+            .eq('id', orderId)
+            .maybeSingle();
+
+        if (!order) {
+            return { success: false, message: 'Order not found' };
+        }
+
+        if (order.courier_id) {
+            if (!this.canUnassignCourier(String(order.status))) {
+                return { success: false, message: 'Cannot reassign after pickup has started' };
+            }
+            const cleared = await this.unassignCourier(orderId, audit);
+            if (!cleared.success) return cleared;
+        }
+
+        return this.assignCourier(orderId, courierId);
     }
 
     async getRecommendedCouriers(orderId: string, limit = 10) {

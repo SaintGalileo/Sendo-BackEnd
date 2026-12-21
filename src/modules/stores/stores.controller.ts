@@ -33,7 +33,7 @@ export class StoresController {
                 formatPaginatedResponse(result.data, result.totalCount, pagination.page, pagination.limit)
             );
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 
@@ -63,7 +63,7 @@ export class StoresController {
                 formatPaginatedResponse(result.data, result.totalCount, pagination.page, pagination.limit)
             );
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 
@@ -91,7 +91,7 @@ export class StoresController {
                 formatPaginatedResponse(result.data, result.totalCount, pagination.page, pagination.limit)
             );
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 
@@ -121,7 +121,7 @@ export class StoresController {
                 formatPaginatedResponse(result.data, result.totalCount, pagination.page, pagination.limit)
             );
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 
@@ -130,7 +130,7 @@ export class StoresController {
             const store = await storesService.getStoreById(req.params.storeId as string);
             return sendResponse(res, 200, true, 'Store fetched successfully', store);
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 
@@ -139,7 +139,7 @@ export class StoresController {
             const menu = await storesService.getStoreMenu(req.params.storeId as string);
             return sendResponse(res, 200, true, 'Store menu fetched successfully', menu);
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 
@@ -148,7 +148,7 @@ export class StoresController {
             const categories = await storesService.getStoreCategories(req.params.storeId as string);
             return sendResponse(res, 200, true, 'Store categories fetched successfully', categories);
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 
@@ -164,7 +164,7 @@ export class StoresController {
                 formatPaginatedResponse(products.data, products.totalCount, pagination.page, pagination.limit)
             );
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 }

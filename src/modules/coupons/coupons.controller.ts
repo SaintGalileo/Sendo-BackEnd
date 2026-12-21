@@ -8,7 +8,7 @@ const couponsService = new CouponsService();
 export class CouponsController {
     async getCoupons(req: Request, res: Response) {
         try {
-            const coupons = await couponsService.getAvailableCoupons();
+            const coupons = await couponsService.getAvailableCoupons((req as AuthRequest).user?.id);
             return sendResponse(res, 200, true, 'Coupons fetched', coupons);
         } catch (error: any) {
             return sendResponse(res, 500, false, error.message);

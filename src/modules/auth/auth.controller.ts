@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { AuthRequest } from '../../common/middleware/auth.middleware';
+import { JWT_SECRET } from '../../config/jwt';
 import { AuthService } from './auth.service';
 import { clientMetaFromRequest } from '../../common/utils/requestMeta';
 
@@ -153,13 +154,29 @@ export class AuthController {
     }
 
     async adminLogin(req: Request, res: Response) {
-        const { email, password } = req.body || {};
+        const { email, password, deviceToken } = req.body || {};
 
         if (!email || !password) {
             return res.status(400).json({ success: false, message: 'Email and password are required' });
         }
 
-        const result = await authService.adminLogin(email, password, clientMetaFromRequest(req));
+        const result = await authService.adminLogin(
+            email,
+            password,
+            clientMetaFromRequest(req),
+            typeof deviceToken === 'string' ? deviceToken : undefined,
+        );
+        return res.status(result.success ? 200 : 401).json(result);
+    }
+
+    async adminVerifyDevice(req: Request, res: Response) {
+        const { challengeId, code, trustDevice } = req.body || {};
+        const result = await authService.verifyAdminDevice(
+            typeof challengeId === 'string' ? challengeId : '',
+            typeof code === 'string' || typeof code === 'number' ? String(code) : '',
+            trustDevice === true,
+            clientMetaFromRequest(req),
+        );
         return res.status(result.success ? 200 : 401).json(result);
     }
 
@@ -196,7 +213,12 @@ export class AuthController {
             return res.status(401).json({ success: false, message: 'Unauthorized' });
         }
         const { currentPassword, newPassword } = req.body || {};
-        const result = await authService.changeAdminPassword(userId, currentPassword, newPassword);
+        const result = await authService.changeAdminPassword(
+            userId,
+            currentPassword,
+            newPassword,
+            req.user?.sessionId ? String(req.user.sessionId) : undefined,
+        );
         return res.status(result.success ? 200 : 400).json(result);
     }
 
@@ -320,8 +342,7 @@ export class AuthController {
     }
 
     async issueGuestToken(_req: Request, res: Response) {
-        const secret = process.env.JWT_SECRET || 'your_super_secret_jwt_key';
-        const token = jwt.sign({ role: 'guest', isGuest: true }, secret, { expiresIn: '12h' });
+        const token = jwt.sign({ role: 'guest', isGuest: true }, JWT_SECRET, { expiresIn: '12h' });
         return res.status(200).json({ success: true, token });
     }
 

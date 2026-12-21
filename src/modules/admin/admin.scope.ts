@@ -41,8 +41,9 @@ export async function merchantIdsForScope(input: ScopeFilters): Promise<string[]
     if (hasTypeFilter && types) {
         query = query.in('type', types);
     }
-    if (city) query = query.eq('city', city);
-    if (state) query = query.eq('state', state);
+    // Case-insensitive zone match (addresses/merchants are free-text).
+    if (city) query = query.ilike('city', city);
+    if (state) query = query.ilike('state', state);
 
     const { data, error } = await query;
     if (error) {

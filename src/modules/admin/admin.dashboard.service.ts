@@ -1,5 +1,21 @@
 import { supabase } from '../../config/supabase';
 import { merchantIdsForScope, type ScopeFilters } from './admin.scope';
+import { lagosDateKey, lagosPeriodStartIso } from '../../common/utils/lagosTime';
+import { locationService } from '../orders/location.service';
+import {
+    computeOrderCommission,
+    summarizeOrderCommissions,
+    type CommissionSummary,
+} from './admin.commission.helpers';
+import {
+    excludeTestMerchants,
+    isTestCourier,
+    isTestFinanceOrder,
+    isTestMerchant,
+    TEST_COURIER_ID_LIST,
+    TEST_MERCHANT_ID_LIST,
+    postgrestInList,
+} from './admin.testAccounts';
 
 const STATUSES = [
     'pending',
@@ -16,14 +32,11 @@ export type DashboardRange = 'this_year' | 'this_month' | 'this_week';
 
 /** Inclusive start of the selected period (ISO), or undefined for all-time. */
 export function dashboardRangeFrom(range?: string | null): string | undefined {
-    const now = new Date();
-    const start = new Date(now);
-    if (range === 'this_week') start.setDate(now.getDate() - 6);
-    else if (range === 'this_month') start.setDate(1);
-    else if (range === 'this_year' || !range) start.setMonth(0, 1);
-    else return undefined;
-    start.setHours(0, 0, 0, 0);
-    return start.toISOString();
+    // Periods begin at midnight in Lagos, not at midnight on the server (UTC).
+    if (range === 'this_week') return lagosPeriodStartIso('last_7_days');
+    if (range === 'this_month') return lagosPeriodStartIso('month');
+    if (range === 'this_year' || !range) return lagosPeriodStartIso('year');
+    return undefined;
 }
 
 function applyCreatedAtFrom(query: any, from?: string): any {
@@ -32,6 +45,11 @@ function applyCreatedAtFrom(query: any, from?: string): any {
 
 function applyMerchantIds(query: any, merchantIds: string[] | null): any {
     return merchantIds ? query.in('merchant_id', merchantIds) : query;
+}
+
+/** Scope + always drop known sandbox merchants from dashboard order metrics. */
+function applyDashboardOrderScope(query: any, merchantIds: string[] | null): any {
+    return excludeTestMerchants(applyMerchantIds(query, merchantIds));
 }
 
 function orderAmount(row: {
@@ -63,6 +81,43 @@ export class AdminDashboardService {
         const from = dashboardRangeFrom(range);
         const merchantIds = await merchantIdsForScope(scope);
         const emptyScope = merchantIds && merchantIds.length === 0;
+        await locationService.refreshPricing();
+
+        const emptyCommissionSummary: CommissionSummary = {
+            ordersCount: 0,
+            vendorCommission: 0,
+            courierCommission: 0,
+            totalCommission: 0,
+            avgCommissionPerOrder: 0,
+            grossSales: 0,
+            totalDeliveryFees: 0,
+            totalVendorPayouts: 0,
+            totalCourierPayouts: 0,
+        };
+
+        const emptyWallet = {
+            balance: 0,
+            vendorCommission: 0,
+            courierCommission: 0,
+            totalCommission: 0,
+            ledgerCredits: 0,
+            ledgerDebits: 0,
+            grossOrderVolume: 0,
+            totalDeliveryFees: 0,
+            totalVendorPayoutsEarned: 0,
+            totalCourierPayoutsEarned: 0,
+            merchantBalances: 0,
+            courierBalances: 0,
+            customerWalletBalances: 0,
+            partyBalancesHeld: 0,
+            totalOwedToParties: 0,
+            pendingMerchantWithdrawals: 0,
+            pendingCourierWithdrawals: 0,
+            paidOutMerchants: 0,
+            paidOutCouriers: 0,
+            totalPlatformCustody: 0,
+            period: emptyCommissionSummary,
+        };
 
         const emptyPayload = {
             totalOrders: 0,
@@ -72,6 +127,29 @@ export class AdminDashboardService {
             totalItems: 0,
             totalRevenue: 0,
             recentOrders: [],
+            orderCommissions: [] as Array<{
+                id: string;
+                order_number: string | null;
+                status: string;
+                is_realized: boolean;
+                payment_status: string | null;
+                payment_method: string | null;
+                created_at: string;
+                merchant_id: string | null;
+                merchant_name: string;
+                courier_id: string | null;
+                courier_name: string | null;
+                total_amount: number;
+                subtotal: number;
+                delivery_fee: number;
+                vendor_payout: number;
+                courier_payout: number;
+                vendor_commission: number;
+                courier_commission: number;
+                total_commission: number;
+            }>,
+            commissionSummary: emptyCommissionSummary,
+            sendoWallet: emptyWallet,
             orderStatusCounts: Object.fromEntries(STATUSES.map((s) => [s, 0])),
             topSellingStores: [] as Array<{
                 id: string;
@@ -132,8 +210,16 @@ export class AdminDashboardService {
             orderItemsResult,
             salesSeriesResult,
             popularMerchantsResult,
+            recentOrderCommissionsResult,
+            allTimeDeliveredOrdersResult,
+            merchantEarningsResult,
+            courierEarningsResult,
+            storeWithdrawalsResult,
+            courierWithdrawalsResult,
+            customerWalletsResult,
+            platformLedgerResult,
         ] = await Promise.all([
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase.from('orders').select('*', { count: 'exact', head: true }),
                     from,
@@ -147,23 +233,39 @@ export class AdminDashboardService {
                       .from('merchants')
                       .select('*', { count: 'exact', head: true })
                       .in('id', merchantIds)
-                : supabase.from('merchants').select('*', { count: 'exact', head: true }),
-            supabase.from('couriers').select('*', { count: 'exact', head: true }),
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
+                : supabase
+                      .from('merchants')
+                      .select('*', { count: 'exact', head: true })
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST)),
+            supabase
+                .from('couriers')
+                .select('*', { count: 'exact', head: true })
+                .not('id', 'in', postgrestInList(TEST_COURIER_ID_LIST)),
             merchantIds
                 ? supabase
                       .from('products')
                       .select('*', { count: 'exact', head: true })
                       .in('merchant_id', merchantIds)
-                : supabase.from('products').select('*', { count: 'exact', head: true }),
-            applyMerchantIds(
+                      .not('merchant_id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
+                : supabase
+                      .from('products')
+                      .select('*', { count: 'exact', head: true })
+                      .not('merchant_id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST)),
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
-                    // Canonical amount column is total_price.
-                    supabase.from('orders').select('total_price').eq('status', 'delivered'),
+                    // Canonical amount column is total_price; also pull commission fields.
+                    supabase
+                        .from('orders')
+                        .select(
+                            'total_price, subtotal, merchant_subtotal, delivery_fee, courier_earning, platform_commission, courier_id, merchant_id',
+                        )
+                        .eq('status', 'delivered'),
                     from,
                 ),
                 merchantIds,
             ),
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -180,7 +282,7 @@ export class AdminDashboardService {
             ),
             Promise.all(
                 STATUSES.map((s) =>
-                    applyMerchantIds(
+                    applyDashboardOrderScope(
                         applyCreatedAtFrom(
                             supabase
                                 .from('orders')
@@ -192,7 +294,7 @@ export class AdminDashboardService {
                     ),
                 ),
             ),
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -202,7 +304,7 @@ export class AdminDashboardService {
                 ),
                 merchantIds,
             ),
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -213,7 +315,7 @@ export class AdminDashboardService {
                 merchantIds,
             ),
             // One scan for top stores / couriers / customers
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -233,20 +335,23 @@ export class AdminDashboardService {
             ),
             // order_items has no product_name — join products
             (() => {
-                let q = supabase.from('order_items').select(`
+                let q = supabase
+                    .from('order_items')
+                    .select(`
                           product_id, quantity,
                           product:products(id, name, image_url),
                           orders!inner(merchant_id, created_at)
-                      `);
+                      `)
+                    .not('orders.merchant_id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST));
                 if (merchantIds) q = q.in('orders.merchant_id', merchantIds);
                 if (from) q = q.gte('orders.created_at', from);
                 return q.limit(1000);
             })(),
-            applyMerchantIds(
+            applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
-                        .select('total_price, created_at')
+                        .select('total_price, created_at, merchant_id, courier_id')
                         .eq('status', 'delivered')
                         .order('created_at', { ascending: false })
                         .limit(500),
@@ -260,27 +365,87 @@ export class AdminDashboardService {
                       .from('merchants')
                       .select('id, name, logo_url, rating')
                       .in('id', merchantIds)
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
                       .limit(24)
-                : supabase.from('merchants').select('id, name, logo_url, rating').limit(24),
+                : supabase
+                      .from('merchants')
+                      .select('id, name, logo_url, rating')
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
+                      .limit(24),
+            // Recent orders for per-order vendor/courier commission breakdown
+            applyDashboardOrderScope(
+                applyCreatedAtFrom(
+                    supabase
+                        .from('orders')
+                        .select(`
+                            id, order_number, status, payment_status, payment_method,
+                            total_price, subtotal, merchant_subtotal, delivery_fee,
+                            courier_earning, platform_commission, courier_id, merchant_id, created_at,
+                            merchant:merchants!orders_merchant_id_fkey(id, name),
+                            courier:couriers!orders_courier_id_fkey(id, name)
+                        `)
+                        .neq('status', 'cancelled')
+                        .order('created_at', { ascending: false })
+                        .limit(20),
+                    from,
+                ),
+                merchantIds,
+            ),
+            // All-time delivered orders for Sendo's overall wallet breakdown
+            supabase
+                .from('orders')
+                .select(
+                    'total_price, subtotal, merchant_subtotal, delivery_fee, courier_earning, platform_commission, courier_id, merchant_id',
+                )
+                .eq('status', 'delivered')
+                .limit(10000),
+            supabase.from('merchant_earnings').select('merchant_id, current_balance, total_earnings'),
+            supabase.from('courier_earnings').select('courier_id, amount'),
+            supabase.from('withdrawal_requests').select('merchant_id, amount, status'),
+            supabase.from('courier_withdrawal_requests').select('courier_id, amount, status'),
+            supabase.from('wallets').select('balance'),
+            supabase
+                .from('financial_ledger')
+                .select('amount, direction')
+                .eq('party_type', 'platform'),
         ]);
 
         let revenueRows = revenueResult.data || [];
         if (revenueResult.error) {
             console.error('[dashboard] revenue:', revenueResult.error.message);
-            const fb = await applyMerchantIds(
+            const fbWithFees = await applyDashboardOrderScope(
                 applyCreatedAtFrom(
-                    supabase.from('orders').select('total_amount').eq('status', 'delivered'),
+                    supabase
+                        .from('orders')
+                        .select(
+                            'total_price, subtotal, delivery_fee, courier_earning, courier_id, merchant_id',
+                        )
+                        .eq('status', 'delivered'),
                     from,
                 ),
                 merchantIds,
             );
-            revenueRows = fb.data || [];
+            if (!fbWithFees.error) {
+                revenueRows = fbWithFees.data || [];
+            } else {
+                const fb = await applyDashboardOrderScope(
+                    applyCreatedAtFrom(
+                        supabase
+                            .from('orders')
+                            .select('total_amount, merchant_id, courier_id')
+                            .eq('status', 'delivered'),
+                        from,
+                    ),
+                    merchantIds,
+                );
+                revenueRows = fb.data || [];
+            }
         }
 
         let rankedOrders: any[] = rankedOrdersResult.data || [];
         if (rankedOrdersResult.error) {
             console.error('[dashboard] ranked orders:', rankedOrdersResult.error.message);
-            const fb = await applyMerchantIds(
+            const fb = await applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
@@ -299,7 +464,8 @@ export class AdminDashboardService {
             console.error('[dashboard] order items:', orderItemsResult.error.message);
             let q = supabase
                 .from('order_items')
-                .select('product_id, quantity, orders!inner(merchant_id, created_at)');
+                .select('product_id, quantity, orders!inner(merchant_id, created_at)')
+                .not('orders.merchant_id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST));
             if (merchantIds) q = q.in('orders.merchant_id', merchantIds);
             if (from) q = q.gte('orders.created_at', from);
             const fb = await q.limit(1000);
@@ -318,16 +484,206 @@ export class AdminDashboardService {
                       .from('merchants')
                       .select('id, name, logo_url')
                       .in('id', merchantIds)
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
                       .limit(24)
-                : await supabase.from('merchants').select('id, name, logo_url').limit(24);
+                : await supabase
+                      .from('merchants')
+                      .select('id, name, logo_url')
+                      .not('id', 'in', postgrestInList(TEST_MERCHANT_ID_LIST))
+                      .limit(24);
             if (!fb.error) popularMerchants = fb.data || [];
         }
 
-        const totalRevenue = revenueRows.reduce(
+        const calcCourierEarning = (fee: number) => locationService.calculateCourierEarning(fee);
+        const liveRevenueRows = (revenueRows as any[]).filter(
+            (o) =>
+                !isTestFinanceOrder({
+                    merchantId: o.merchant_id,
+                    courierId: o.courier_id,
+                }),
+        );
+        const totalRevenue = liveRevenueRows.reduce(
             (sum: number, o: { total_amount?: number | string; total_price?: number | string }) =>
                 sum + orderAmount(o),
             0,
         );
+        const commissionSummary = summarizeOrderCommissions(liveRevenueRows, calcCourierEarning);
+
+        let commissionOrderRows: any[] = recentOrderCommissionsResult.data || [];
+        if (recentOrderCommissionsResult.error) {
+            const fb = await applyDashboardOrderScope(
+                applyCreatedAtFrom(
+                    supabase
+                        .from('orders')
+                        .select(`
+                            id, order_number, status, payment_status, payment_method,
+                            total_price, subtotal, delivery_fee, courier_earning,
+                            courier_id, merchant_id, created_at,
+                            merchant:merchants!orders_merchant_id_fkey(id, name),
+                            courier:couriers!orders_courier_id_fkey(id, name)
+                        `)
+                        .neq('status', 'cancelled')
+                        .order('created_at', { ascending: false })
+                        .limit(20),
+                    from,
+                ),
+                merchantIds,
+            );
+            if (!fb.error) commissionOrderRows = fb.data || [];
+        }
+
+        const orderCommissions = commissionOrderRows.map((row: any) => {
+            const m = asObj<{ id?: string; name?: string }>(row.merchant);
+            const c = asObj<{ id?: string; name?: string }>(row.courier);
+            const merchantId = m?.id || row.merchant_id || null;
+            const courierId = c?.id || row.courier_id || null;
+            const merchantName = m?.name || 'Store';
+            const courierName = c?.name || null;
+            const breakdown = computeOrderCommission(row, calcCourierEarning);
+            const status = String(row.order_status || row.status || 'pending');
+            return {
+                id: String(row.id),
+                order_number: row.order_number ? String(row.order_number) : null,
+                status,
+                is_realized: status.toLowerCase() === 'delivered',
+                is_test: isTestFinanceOrder({
+                    merchantId,
+                    merchantName,
+                    courierId,
+                    courierName,
+                }),
+                payment_status: row.payment_status ? String(row.payment_status) : null,
+                payment_method: row.payment_method ? String(row.payment_method) : null,
+                created_at: String(row.created_at || ''),
+                merchant_id: merchantId,
+                merchant_name: merchantName,
+                courier_id: courierId,
+                courier_name: courierName,
+                total_amount: breakdown.totalAmount,
+                subtotal: breakdown.subtotal,
+                delivery_fee: breakdown.deliveryFee,
+                vendor_payout: breakdown.vendorPayout,
+                courier_payout: breakdown.courierPayout,
+                vendor_commission: breakdown.vendorCommission,
+                courier_commission: breakdown.courierCommission,
+                total_commission: breakdown.totalCommission,
+            };
+        });
+
+        let allTimeOrders: any[] = allTimeDeliveredOrdersResult.data || [];
+        if (allTimeDeliveredOrdersResult.error) {
+            const fb = await supabase
+                .from('orders')
+                .select(
+                    'total_price, subtotal, delivery_fee, courier_earning, courier_id, merchant_id',
+                )
+                .eq('status', 'delivered')
+                .limit(10000);
+            if (!fb.error) allTimeOrders = fb.data || [];
+        }
+        const liveAllTimeOrders = allTimeOrders.filter(
+            (o) =>
+                !isTestFinanceOrder({
+                    merchantId: o.merchant_id,
+                    courierId: o.courier_id,
+                }),
+        );
+        const allTimeSummary = summarizeOrderCommissions(liveAllTimeOrders, calcCourierEarning);
+
+        const round2 = (n: number) => Math.round(n * 100) / 100;
+        const safeNum = (v: unknown) => {
+            const n = Number(v ?? 0);
+            return Number.isFinite(n) ? n : 0;
+        };
+        const sumCol = (rows: any[] | null | undefined, key: string) =>
+            round2((rows || []).reduce((s, r) => s + safeNum(r[key]), 0));
+        const pendingWithdraw = (rows: any[] | null | undefined) =>
+            round2(
+                (rows || [])
+                    .filter((r) => String(r.status || '').toLowerCase() === 'pending')
+                    .reduce((s, r) => s + safeNum(r.amount), 0),
+            );
+        const approvedWithdraw = (rows: any[] | null | undefined) =>
+            round2(
+                (rows || [])
+                    .filter((r) => ['approved', 'paid'].includes(String(r.status || '').toLowerCase()))
+                    .reduce((s, r) => s + safeNum(r.amount), 0),
+            );
+
+        const liveMerchantEarnings = ((merchantEarningsResult.data || []) as any[]).filter(
+            (r) => !isTestFinanceOrder({ merchantId: r.merchant_id }),
+        );
+        const liveCourierEarnings = ((courierEarningsResult.data || []) as any[]).filter(
+            (r) => !isTestFinanceOrder({ courierId: r.courier_id }),
+        );
+        const liveStoreWithdrawals = ((storeWithdrawalsResult.data || []) as any[]).filter(
+            (r) => !isTestFinanceOrder({ merchantId: r.merchant_id }),
+        );
+        const liveCourierWithdrawals = ((courierWithdrawalsResult.data || []) as any[]).filter(
+            (r) => !isTestFinanceOrder({ courierId: r.courier_id }),
+        );
+
+        const merchantBalances = merchantEarningsResult.error
+            ? 0
+            : sumCol(liveMerchantEarnings, 'current_balance');
+        const courierEarnedAll = courierEarningsResult.error
+            ? 0
+            : sumCol(liveCourierEarnings, 'amount');
+        const paidOutCouriers = courierWithdrawalsResult.error
+            ? 0
+            : approvedWithdraw(liveCourierWithdrawals);
+        const courierBalances = round2(Math.max(0, courierEarnedAll - paidOutCouriers));
+        const customerWalletBalances = customerWalletsResult.error
+            ? 0
+            : sumCol(customerWalletsResult.data, 'balance');
+        const pendingMerchantWithdrawals = storeWithdrawalsResult.error
+            ? 0
+            : pendingWithdraw(liveStoreWithdrawals);
+        const pendingCourierWithdrawals = courierWithdrawalsResult.error
+            ? 0
+            : pendingWithdraw(liveCourierWithdrawals);
+        const paidOutMerchants = storeWithdrawalsResult.error
+            ? 0
+            : approvedWithdraw(liveStoreWithdrawals);
+
+        const ledgerRows = platformLedgerResult.error ? [] : platformLedgerResult.data || [];
+        const ledgerCredits = round2(
+            ledgerRows
+                .filter((r: any) => String(r.direction).toLowerCase() === 'credit')
+                .reduce((s: number, r: any) => s + safeNum(r.amount), 0),
+        );
+        const ledgerDebits = round2(
+            ledgerRows
+                .filter((r: any) => String(r.direction).toLowerCase() === 'debit')
+                .reduce((s: number, r: any) => s + safeNum(r.amount), 0),
+        );
+
+        const partyBalancesHeld = round2(merchantBalances + courierBalances + customerWalletBalances);
+        const walletBalance = round2(Math.max(0, allTimeSummary.totalCommission - ledgerDebits));
+
+        const sendoWallet = {
+            balance: walletBalance,
+            vendorCommission: allTimeSummary.vendorCommission,
+            courierCommission: allTimeSummary.courierCommission,
+            totalCommission: allTimeSummary.totalCommission,
+            ledgerCredits,
+            ledgerDebits,
+            grossOrderVolume: allTimeSummary.grossSales,
+            totalDeliveryFees: allTimeSummary.totalDeliveryFees,
+            totalVendorPayoutsEarned: allTimeSummary.totalVendorPayouts,
+            totalCourierPayoutsEarned: allTimeSummary.totalCourierPayouts,
+            merchantBalances,
+            courierBalances,
+            customerWalletBalances,
+            partyBalancesHeld,
+            totalOwedToParties: partyBalancesHeld,
+            pendingMerchantWithdrawals,
+            pendingCourierWithdrawals,
+            paidOutMerchants,
+            paidOutCouriers,
+            totalPlatformCustody: round2(walletBalance + partyBalancesHeld),
+            period: commissionSummary,
+        };
 
         const orderStatusCounts: Record<string, number> = {};
         STATUSES.forEach((s, i) => {
@@ -356,7 +712,7 @@ export class AdminDashboardService {
                 logo_url?: string | null;
             }>(o.merchant);
             const mid = merchant?.id || o.merchant_id;
-            if (mid) {
+            if (mid && !isTestMerchant(mid, merchant?.name)) {
                 if (!storeOrderMap[mid]) {
                     storeOrderMap[mid] = {
                         id: mid,
@@ -373,7 +729,7 @@ export class AdminDashboardService {
 
             const courier = asObj<{ id?: string; name?: string }>(o.courier);
             const cid = courier?.id || o.courier_id;
-            if (cid) {
+            if (cid && !isTestCourier(cid, courier?.name)) {
                 if (!courierOrderMap[cid]) {
                     courierOrderMap[cid] = {
                         id: cid,
@@ -474,7 +830,7 @@ export class AdminDashboardService {
                 likes: Math.round(Number(m.rating || 0) * 10) / 10,
                 logo_url: (m.logo_url as string) || null,
             }))
-            .filter((m) => m.likes > 0)
+            .filter((m) => m.likes > 0 && !isTestMerchant(m.id, m.name))
             .sort((a, b) => b.likes - a.likes);
         const popularStores =
             ratedPopular.length > 0
@@ -496,6 +852,7 @@ export class AdminDashboardService {
                 (oi as any).orders,
             );
             if (from && orderJoin?.created_at && orderJoin.created_at < from) continue;
+            if (isTestMerchant(orderJoin?.merchant_id)) continue;
 
             const product = asObj<{ id?: string; name?: string; image_url?: string | null }>(
                 (oi as any).product,
@@ -529,11 +886,11 @@ export class AdminDashboardService {
 
         let salesRows = salesSeriesResult.data || [];
         if (salesSeriesResult.error) {
-            const fb = await applyMerchantIds(
+            const fb = await applyDashboardOrderScope(
                 applyCreatedAtFrom(
                     supabase
                         .from('orders')
-                        .select('total_amount, created_at')
+                        .select('total_price, total_amount, created_at, merchant_id, courier_id')
                         .eq('status', 'delivered')
                         .order('created_at', { ascending: false })
                         .limit(500),
@@ -546,7 +903,15 @@ export class AdminDashboardService {
 
         const dayMap: Record<string, number> = {};
         for (const row of salesRows) {
-            const day = row.created_at?.slice(0, 10);
+            if (
+                isTestFinanceOrder({
+                    merchantId: (row as any).merchant_id,
+                    courierId: (row as any).courier_id,
+                })
+            ) {
+                continue;
+            }
+            const day = lagosDateKey(row.created_at);
             if (!day) continue;
             dayMap[day] = (dayMap[day] || 0) + orderAmount(row);
         }
@@ -572,6 +937,9 @@ export class AdminDashboardService {
                     order_status: row.order_status || row.status,
                     total_amount: row.total_amount ?? row.total_price,
                 })),
+                orderCommissions,
+                commissionSummary,
+                sendoWallet,
                 orderStatusCounts,
                 topSellingStores,
                 popularStores,

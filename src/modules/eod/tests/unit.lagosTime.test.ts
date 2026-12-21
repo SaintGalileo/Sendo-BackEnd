@@ -82,13 +82,13 @@ describe('Monday-Saturday reporting week', () => {
 });
 
 describe('due instants are exact Lagos times', () => {
-  it('pulses are due at 20:00 WAT, which is 19:00 UTC', () => {
-    expect(pulseDueAt('2026-12-03').toISOString()).toBe('2026-12-03T19:00:00.000Z');
-    expect(lagosInstant('2026-12-03', '20:00').toISOString()).toBe('2026-12-03T19:00:00.000Z');
+  it('pulses are due at 21:00 WAT, which is 20:00 UTC', () => {
+    expect(pulseDueAt('2026-12-03').toISOString()).toBe('2026-12-03T20:00:00.000Z');
+    expect(lagosInstant('2026-12-03', '21:00').toISOString()).toBe('2026-12-03T20:00:00.000Z');
   });
 
-  it('weekly reports are due Sunday 20:00 WAT', () => {
-    expect(weeklyDueAt('2026-11-30').toISOString()).toBe('2026-12-06T19:00:00.000Z');
+  it('weekly reports are due Sunday 21:00 WAT', () => {
+    expect(weeklyDueAt('2026-11-30').toISOString()).toBe('2026-12-06T20:00:00.000Z');
   });
 
   it('the late marker is 21:00 WAT for a pulse and Sunday 21:00 WAT for a weekly report', () => {

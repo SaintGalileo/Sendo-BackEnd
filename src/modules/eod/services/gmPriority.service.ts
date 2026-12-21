@@ -1,5 +1,5 @@
 /**
- * GM priorities. The GM creates, edits, reassigns and publishes. A team member reads only their
+ * MD priorities. The MD creates, edits, reassigns and publishes. A team member reads only their
  * own published priorities and changes only status. The database enforces both sides; this
  * service adds input validation and converts Lagos deadlines to instants.
  */
@@ -10,7 +10,7 @@ import { EodHttpError, toEodError } from '../eod.errors';
 import { lagosInstant } from '../lagosTime';
 
 export const PRIORITY_COLUMNS =
-  'id, created_by, updated_by, assignee_id, assignee_user_id, title, description, week_start_date, deadline_at, status, priority_rank, is_published, published_at, created_at, updated_at';
+  'id, created_by, updated_by, assignee_id, assignee_user_id, title, description, week_start_date, deadline_at, status, miss_reason, priority_rank, is_published, published_at, created_at, updated_at';
 
 export interface GmPriority {
   id: string;
@@ -23,6 +23,8 @@ export interface GmPriority {
   week_start_date: string;
   deadline_at: string;
   status: PriorityStatus;
+  /** Required when status is not_achieved. Cleared for every other status. */
+  miss_reason: string | null;
   /** Null for a plain target (no order). 1 is the top priority once the targets are put in order. */
   priority_rank: number | null;
   is_published: boolean;
@@ -144,7 +146,7 @@ export async function listMyPublishedPriorities(client: SupabaseClient, userId: 
 /**
  * Puts one person's targets for one week in order, which makes them priorities: the first id becomes
  * priority 1, the next priority 2, and so on. Any other target for that person and week is left
- * unranked, and an empty list clears the order. The GM's client is user-scoped, and the database
+ * unranked, and an empty list clears the order. The MD's client is user-scoped, and the database
  * refuses a rank change from anyone else.
  */
 export async function rankPriorities(
@@ -186,15 +188,26 @@ export async function rankPriorities(
   return (data ?? []) as GmPriority[];
 }
 
-/** A team member changes only status. The database refuses any other column. */
+/** A team member marks progress, done for review, or that they could not achieve the target. */
 export async function updateOwnPriorityStatus(
   client: SupabaseClient,
   id: string,
   status: PriorityStatus,
+  missReason?: string | null,
 ): Promise<GmPriority> {
+  if (status === 'done') {
+    throw new EodHttpError(403, 'Only the MD can confirm a target as done.');
+  }
+  const patch: { status: PriorityStatus; miss_reason: string | null } = {
+    status,
+    miss_reason: status === 'not_achieved' ? (missReason ?? '').trim() : null,
+  };
+  if (status === 'not_achieved' && patch.miss_reason && patch.miss_reason.length < 3) {
+    throw new EodHttpError(422, 'Say why this target could not be achieved.');
+  }
   const { data, error } = await client
     .from('gm_priorities')
-    .update({ status })
+    .update(patch)
     .eq('id', id)
     .select(PRIORITY_COLUMNS)
     .maybeSingle();
@@ -220,4 +233,11 @@ export async function listPriorityEvents(client: SupabaseClient, priorityId: str
     .order('created_at', { ascending: true });
   if (error) throw toEodError(error);
   return (data ?? []) as PriorityEvent[];
+}
+
+/** MD-only. Status-event audit rows for this target cascade away with it. */
+export async function deletePriority(client: SupabaseClient, id: string): Promise<void> {
+  const { data, error } = await client.from('gm_priorities').delete().eq('id', id).select('id').maybeSingle();
+  if (error) throw toEodError(error);
+  if (!data) throw new EodHttpError(404, 'Priority not found.');
 }

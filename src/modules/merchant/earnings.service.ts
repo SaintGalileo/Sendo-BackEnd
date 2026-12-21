@@ -1,4 +1,5 @@
 import { supabase } from '../../config/supabase';
+import { spendableForParty } from '../payments/withdrawalHolds';
 import { UtilityService } from '../utility/utility.service';
 
 const utilityService = new UtilityService();
@@ -277,12 +278,24 @@ export class MerchantEarningsService {
             }
         }
 
+        const stored = Number(earnings.current_balance || 0);
+        const held = await spendableForParty({
+            table: 'withdrawal_requests',
+            column: 'merchant_id',
+            id: merchantId,
+            partyType: 'merchant',
+            storedBalance: stored,
+        });
         return {
-            totalEarnings: Number(earnings.total_earnings || 0),
-            currentBalance: Number(earnings.current_balance || 0),
-            total_earnings: Number(earnings.total_earnings || 0),
-            current_balance: Number(earnings.current_balance || 0),
             ...earnings,
+            totalEarnings: Number(earnings.total_earnings || 0),
+            total_earnings: Number(earnings.total_earnings || 0),
+            storedBalance: stored,
+            stored_balance: stored,
+            currentBalance: held.spendable,
+            current_balance: held.spendable,
+            pendingWithdrawals: held.pendingWithdrawals,
+            pending_withdrawals: held.pendingWithdrawals,
         };
     }
 }

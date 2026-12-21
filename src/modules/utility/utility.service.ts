@@ -57,13 +57,32 @@ export class UtilityService {
         };
     }
 
-    async getSurgeAdmin(): Promise<{ success: true; data: { surge_price: string; surge_percentage: string } }> {
+    async getSurgeAdmin(): Promise<{
+        success: true;
+        data: {
+            surge_price: string;
+            surge_percentage: string;
+            product_surge_percentage: string;
+            courier_platform_commission_percent: string;
+            vendor_commission_percent: string;
+        };
+    }> {
         const all = await this.getAll();
+        const { data: delivery } = await supabase
+            .from('delivery_config')
+            .select('courier_commission_percent')
+            .eq('id', 'default')
+            .maybeSingle();
+        const share = Number(delivery?.courier_commission_percent);
+        const courierShare = Number.isFinite(share) && share > 0 && share <= 100 ? share : 90;
         return {
             success: true,
             data: {
                 surge_price: all.data.surge_price,
                 surge_percentage: all.data.surge_percentage,
+                product_surge_percentage: all.data.product_surge_percentage,
+                courier_platform_commission_percent: String(Math.round((100 - courierShare) * 100) / 100),
+                vendor_commission_percent: '0',
             },
         };
     }
@@ -107,10 +126,10 @@ export class UtilityService {
         return { surge_price, surge_percentage };
     }
 
-    /** Product catalog markup % for vendors (does not change existing products until next save). */
+    /** Item-price markup paid by the customer. Separate from the delivery weather surge cap. */
     async getProductSurgePercentage(): Promise<number> {
-        const caps = await this.getSurgeCaps();
-        return caps.surge_percentage;
+        const all = await this.getAll();
+        return Math.min(100, Math.max(0, Number(all.data.product_surge_percentage) || 0));
     }
 
     async updateContacts(
@@ -167,7 +186,7 @@ export class UtilityService {
             if (key === 'surge_price') {
                 value = String(Math.max(0, Number(value) || 0));
             }
-            if (key === 'surge_percentage') {
+            if (key === 'surge_percentage' || key === 'product_surge_percentage') {
                 value = String(Math.min(100, Math.max(0, Number(value) || 0)));
             }
             return { key, value, updated_at: now };

@@ -5,8 +5,13 @@ import { normalizePreparationTime } from '../../common/utils/prepTime.util';
 import { SocketService } from '../notifications/socket.service';
 import { EmailService } from '../notifications/email.service';
 import { MerchantEarningsService } from './earnings.service';
+import { bankChangeService } from '../admin/bankChange.service';
+import { kycService } from '../admin/kyc.service';
 import { OrderStatus } from '../../common/constants/orderStatus';
 import type { MerchantType } from '../admin/moduleMerchantTypes';
+import { assertCanRequestWithdrawal } from '../../common/utils/withdrawalHold';
+import { listWithdrawalSlotRows, pendingDebitAdjustmentTotal } from '../payments/withdrawalHolds';
+import { resolveTimezone } from '../../common/utils/lagosTime';
 
 const socketService = SocketService.getInstance();
 const emailService = new EmailService();
@@ -125,14 +130,8 @@ export class MerchantOnboardingService {
         const normalizeMerchant = (m: any) => {
             if (!m) return m;
             const st = String(m.status || '').toLowerCase();
-            const vst = String(m.verification_status || '').toLowerCase();
-            const isVerified =
-                m.verified === true ||
-                m.is_verified === true ||
-                vst === 'verified' ||
-                st === 'verified' ||
-                st === 'active' ||
-                st === 'approved';
+            // verification_status is the single source of truth for verification.
+            const isVerified = String(m.verification_status || '').toLowerCase() === 'verified';
             return {
                 ...m,
                 verified: isVerified,
@@ -224,11 +223,11 @@ export class MerchantOnboardingService {
         if (isGoingOnline) {
             const { data: merchant } = await supabase
                 .from('merchants')
-                .select('verification_status, status')
+                .select('verification_status')
                 .eq('id', merchantId)
                 .single();
 
-            if (merchant && merchant.verification_status !== 'verified' && merchant.status !== 'verified') {
+            if (merchant && merchant.verification_status !== 'verified') {
                 throw new Error('Your store must be verified by admin before going online.');
             }
         }
@@ -643,54 +642,35 @@ export class MerchantOnboardingService {
     }
 
     // --- Payout Account Settings ---
-    async savePayoutAccount(merchantId: string, details: { accountNumber: string; bankCode: string; bankName: string; accountName: string }) {
-        const updatePayload: any = {
-            account_number: details.accountNumber,
-            bank_code: details.bankCode,
-            bank_name: details.bankName,
-            account_name: details.accountName,
+    async savePayoutAccount(
+        merchantId: string,
+        details: { accountNumber: string; bankCode: string; bankName: string; accountName: string },
+        requestedBy: string | null = null,
+    ) {
+        const { data: row, error: rowError } = await supabase.from('merchants').select('*').eq('id', merchantId).maybeSingle();
+        if (rowError || !row) throw new Error(rowError?.message || 'Merchant store not found');
+
+        const current = {
+            bank_name: row.bank_name ?? row.payout_account?.bank_name ?? null,
+            bank_code: row.bank_code ?? row.payout_account?.bank_code ?? null,
+            account_number: row.account_number ?? row.payout_account?.account_number ?? null,
+            account_name: row.account_name ?? row.payout_account?.account_name ?? null,
         };
 
-        const { data, error } = await supabase
-            .from('merchants')
-            .update(updatePayload)
-            .eq('id', merchantId)
-            .select()
-            .single();
+        // The first account is set straight away. Changing an existing one goes through review and a
+        // cooling-off period; until then payouts keep using the current account.
+        const outcome = await bankChangeService.submitPayoutAccount({
+            ownerType: 'merchant',
+            ownerId: merchantId,
+            ownerLabel: row.name || 'Merchant',
+            requestedBy,
+            current,
+            next: details,
+        });
 
-        if (error) {
-            console.error('[savePayoutAccount] Supabase update error:', error.message);
-
-            // Attempt fallback update to metadata or payout_account JSON column if table lacks individual columns
-            try {
-                const { data: fallbackData, error: fallbackError } = await supabase
-                    .from('merchants')
-                    .update({
-                        payout_account: updatePayload,
-                    })
-                    .eq('id', merchantId)
-                    .select()
-                    .single();
-
-                if (!fallbackError && fallbackData) {
-                    return {
-                        ...fallbackData,
-                        account_number: details.accountNumber,
-                        bank_code: details.bankCode,
-                        bank_name: details.bankName,
-                        account_name: details.accountName,
-                    };
-                }
-            } catch (fbErr: any) {
-                console.warn('[savePayoutAccount] Fallback error:', fbErr.message);
-            }
-
-            throw new Error(error.message);
-        }
-
-        return data;
+        const { data: fresh } = await supabase.from('merchants').select('*').eq('id', merchantId).single();
+        return { ...(fresh || row), pending_bank_change: outcome.pending, bank_change_id: outcome.requestId ?? null };
     }
-
     // --- Verification (KYC) ---
     async submitVerification(merchantId: string, userId: string, payload: any) {
         const verificationPayload = {
@@ -713,11 +693,31 @@ export class MerchantOnboardingService {
         };
 
         try {
-            await supabase.from('merchant_verifications').insert([verificationPayload]);
+            // A resubmission while the last one is still pending updates that case, so the officer, evidence and
+            // inspection stay attached and the merchant appears once in the KYC queue.
+            const { data: latest } = await supabase
+                .from('merchant_verifications')
+                .select('id, status')
+                .eq('merchant_id', merchantId)
+                .order('created_at', { ascending: false })
+                .limit(1)
+                .maybeSingle();
+            if (latest && latest.status === 'pending') {
+                await supabase
+                    .from('merchant_verifications')
+                    .update({ ...verificationPayload, updated_at: new Date().toISOString() })
+                    .eq('id', latest.id);
+            } else {
+                await supabase.from('merchant_verifications').insert([verificationPayload]);
+            }
         } catch (e: any) {
-            console.warn('[submitVerification] Insert to merchant_verifications warning:', e.message);
+            console.warn('[submitVerification] Write to merchant_verifications warning:', e.message);
         }
 
+        // Route the new submission to the regional officer for this state (best effort).
+        await kycService.autoAssign(merchantId);
+
+        // Never downgrade a store that is already verified: a resubmission is recorded for review only.
         const { data: updatedMerchant, error: mError } = await supabase
             .from('merchants')
             .update({
@@ -726,6 +726,7 @@ export class MerchantOnboardingService {
                 verification_requested_at: new Date().toISOString(),
             })
             .eq('id', merchantId)
+            .or('verification_status.is.null,verification_status.neq.verified')
             .select()
             .single();
 
@@ -751,12 +752,28 @@ export class MerchantOnboardingService {
             .limit(1)
             .single();
 
-        const isVerified = store?.verified === true || store?.verification_status === 'verified' || store?.status === 'verified';
+        const isVerified = store?.verification_status === 'verified';
         return {
             verified: isVerified,
             status: store?.verification_status || (isVerified ? 'verified' : (store?.status === 'pending_verification' ? 'pending' : 'unverified')),
             verification: verification || null,
         };
+    }
+
+    private async assertWithdrawalAllowed(merchantId: string, timeZone: string | null | undefined, amount: number) {
+        const earnings = await earningsService.getOrCreateEarnings(merchantId);
+        const stored = Number(earnings.current_balance || 0);
+        const [rows, pendingDebitAdjustments] = await Promise.all([
+            listWithdrawalSlotRows('withdrawal_requests', 'merchant_id', merchantId),
+            pendingDebitAdjustmentTotal('merchant', merchantId),
+        ]);
+        assertCanRequestWithdrawal({
+            amount,
+            storedBalance: stored,
+            rows,
+            pendingDebitAdjustments,
+            timeZone: resolveTimezone(timeZone),
+        });
     }
 
     // --- Payout Withdrawals ---
@@ -778,12 +795,7 @@ export class MerchantOnboardingService {
             throw new Error('No payout bank account configured. Please add your payout account first.');
         }
 
-        const earningsRes = await earningsService.getEarnings(merchantId);
-        const availableBalance = earningsRes.currentBalance || 0;
-
-        if (amount > availableBalance) {
-            throw new Error(`Insufficient wallet balance. Available balance: ₦${availableBalance.toLocaleString()}`);
-        }
+        await this.assertWithdrawalAllowed(merchantId, store.timezone, amount);
 
         const { data: user } = await supabase.from('users').select('email, phone, first_name').eq('id', userId).single();
         const targetEmail = user?.email || store.contact_email;
@@ -888,6 +900,8 @@ export class MerchantOnboardingService {
             throw new Error('Invalid or expired verification OTP code. Please check and try again.');
         }
 
+        await this.assertWithdrawalAllowed(merchantId, store?.timezone, amount);
+
         const accountNumber = store?.account_number || store?.payout_account?.account_number || '';
         const bankCode = store?.bank_code || store?.payout_account?.bank_code || '';
         const bankName = store?.bank_name || store?.payout_account?.bank_name || 'Bank';
@@ -911,6 +925,9 @@ export class MerchantOnboardingService {
 
         if (error) {
             console.error('[confirmWithdrawal] Error inserting withdrawal:', error.message);
+            if (error.code === '23505') {
+                throw new Error('You already have a withdrawal waiting for approval. Wait until it is paid or rejected before requesting another.');
+            }
             throw new Error(error.message);
         }
 

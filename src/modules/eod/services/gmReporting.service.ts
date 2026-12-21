@@ -1,6 +1,6 @@
 /**
- * GM reporting: overview, GM Home and person history. Runs with the GM's user-scoped client, so
- * RLS already allows all rows. The route also requires GM, and the database re-checks is_gm().
+ * MD reporting: overview, MD Home and person history. Runs with the MD's user-scoped client, so
+ * RLS already allows all rows. The route also requires MD, and the database re-checks is_gm().
  *
  * Every figure carries a source label so the UI can show what is submitted, what is calculated,
  * what is missing and what is unavailable. Missing data is never converted into zero.
@@ -27,8 +27,9 @@ import {
   weeklyDueAt,
 } from '../lagosTime';
 import type { ReportFilters } from '../eod.validation';
-import { DailyPulse, PULSE_COLUMNS } from './dailyPulse.service';
-import { ordersCompletedForCity, WeeklyReport } from './weeklyReport.service';
+import { ensureAuthUserId } from './authUserMirror.service';
+import { DailyPulse, PULSE_COLUMNS, withPulseAuditNames } from './dailyPulse.service';
+import { ordersCompletedForCity, WeeklyReport, withWeeklyAuditNames } from './weeklyReport.service';
 import { GmPriority, PRIORITY_COLUMNS } from './gmPriority.service';
 
 export interface RosterMember {
@@ -60,10 +61,12 @@ export interface TrendPoint {
   couriers_contacted: number | null;
   couriers_recruited: number | null;
   orders_completed: number | null;
+  social_media_posts: number | null;
+  engineer_entries: number | null;
 }
 
 export interface Flag {
-  kind: 'slowed' | 'issue' | 'challenge' | 'blocker';
+  kind: 'slowed' | 'issue' | 'challenge' | 'blocker' | 'gm_note' | 'duplicate_claim';
   userId: string;
   displayName: string;
   date: string;
@@ -88,7 +91,7 @@ export interface PersonSummary {
     report: WeeklyReport | null;
     /** Delivered orders in this admin's city that week (City Admins only). Null when unavailable. */
     ordersCompleted: number | null;
-    /** Published GM targets assigned to this person for the week. */
+    /** Published MD targets assigned to this person for the week. */
     targets: { total: number; done: number };
   }>;
 }
@@ -131,6 +134,8 @@ const CITY_ADMIN_METRICS = [
 ] as const;
 
 const METRIC_LABELS: Record<string, string> = {
+  engineer_entries: 'Engineer daily entries',
+  submittedDays: 'Person-days submitted',
   merchants_contacted: 'Merchants Contacted',
   merchants_signed_up: 'Merchants Signed Up',
   couriers_contacted: 'Couriers Contacted',
@@ -182,8 +187,19 @@ export async function loadRoster(client: SupabaseClient, filters: Partial<Report
     .select('id, user_id, pulse_role, city, display_name, active')
     .order('display_name', { ascending: true });
   if (filters.personUserId) query = query.eq('user_id', filters.personUserId);
-  if (filters.city) query = query.eq('city', filters.city);
   if (filters.pulseRole) query = query.eq('pulse_role', filters.pulseRole);
+  // City filter: City Admins in that city. When role is empty or engineer, keep engineers
+  // (city is null) alongside city-filtered admins.
+  if (filters.city) {
+    if (filters.pulseRole === 'city_admin') {
+      query = query.eq('city', filters.city);
+    } else if (filters.pulseRole === 'engineer') {
+      // Engineers have no city; city filter alone would drop them.
+      query = query.is('city', null);
+    } else {
+      query = query.or(`city.eq.${filters.city},pulse_role.eq.engineer`);
+    }
+  }
   const { data, error } = await query;
   if (error) throw toEodError(error);
   return (data ?? []) as RosterMember[];
@@ -202,6 +218,9 @@ export async function upsertRosterMember(
   userId: string,
   input: RosterInput,
 ): Promise<RosterMember> {
+  // Keep auth.users in sync so later MD edits of this person do not fail the audit FK.
+  await ensureAuthUserId(userId);
+
   const { data, error } = await client
     .from('team_members')
     .upsert({ user_id: userId, ...input }, { onConflict: 'user_id' })
@@ -221,7 +240,7 @@ async function fetchPulses(client: SupabaseClient, userIds: string[], from: stri
     .lte('report_date', to)
     .order('report_date', { ascending: true });
   if (error) throw toEodError(error);
-  return (data ?? []) as DailyPulse[];
+  return withPulseAuditNames(client, (data ?? []) as DailyPulse[]);
 }
 
 async function fetchWeeklies(client: SupabaseClient, userIds: string[], weekStarts: string[]): Promise<WeeklyReport[]> {
@@ -232,7 +251,7 @@ async function fetchWeeklies(client: SupabaseClient, userIds: string[], weekStar
     .in('user_id', userIds)
     .in('week_start_date', weekStarts);
   if (error) throw toEodError(error);
-  return (data ?? []) as WeeklyReport[];
+  return withWeeklyAuditNames(client, (data ?? []) as WeeklyReport[]);
 }
 
 async function fetchPriorities(
@@ -288,8 +307,14 @@ function flagsFor(member: RosterMember, pulses: DailyPulse[], weeklies: WeeklyRe
     if (p.challenges && p.challenges.trim() && p.challenges !== NONE_TEXT) {
       flags.push({ kind: 'challenge', userId: member.user_id, displayName: name, date: p.report_date, text: p.challenges });
     }
+    if (p.gm_note && p.gm_note.trim()) {
+      flags.push({ kind: 'gm_note', userId: member.user_id, displayName: name, date: p.report_date, text: p.gm_note.trim() });
+    }
   }
   for (const w of weeklies) {
+    if (w.gm_note && w.gm_note.trim()) {
+      flags.push({ kind: 'gm_note', userId: member.user_id, displayName: name, date: w.week_start_date, text: w.gm_note.trim() });
+    }
     if (w.status !== 'submitted') continue;
     if (w.slowed_progress && w.slowed_progress.trim()) {
       flags.push({ kind: 'slowed', userId: member.user_id, displayName: name, date: w.week_start_date, text: w.slowed_progress });
@@ -317,6 +342,61 @@ function flagsFor(member: RosterMember, pulses: DailyPulse[], weeklies: WeeklyRe
         text: `${task.title}: ${task.note ?? ''}`.trim(),
       });
     }
+  }
+  return flags;
+}
+
+/**
+ * Same merchant/courier claimed by two or more City Admins on the same reporting day.
+ * Both claims stay on the pulses; this only flags the overlap for the MD.
+ */
+function duplicateClaimFlags(
+  pulses: DailyPulse[],
+  nameByUser: Map<string, string>,
+): Flag[] {
+  type Claim = { userId: string; entityName: string };
+  const byKey = new Map<string, Claim[]>();
+
+  for (const pulse of pulses) {
+    if (pulse.pulse_role !== 'city_admin') continue;
+    const merchantNames = new Map(
+      (pulse.merchant_signed_up_entities ?? []).map((e) => [e.id, e.name]),
+    );
+    for (const id of pulse.merchant_signed_up_ids ?? []) {
+      const key = `merchant|${pulse.report_date}|${id}`;
+      const list = byKey.get(key) ?? [];
+      if (!list.some((c) => c.userId === pulse.user_id)) {
+        list.push({ userId: pulse.user_id, entityName: merchantNames.get(id) ?? 'Unknown store' });
+        byKey.set(key, list);
+      }
+    }
+    const courierNames = new Map(
+      (pulse.courier_recruited_entities ?? []).map((e) => [e.id, e.name]),
+    );
+    for (const id of pulse.courier_recruited_ids ?? []) {
+      const key = `courier|${pulse.report_date}|${id}`;
+      const list = byKey.get(key) ?? [];
+      if (!list.some((c) => c.userId === pulse.user_id)) {
+        list.push({ userId: pulse.user_id, entityName: courierNames.get(id) ?? 'Unknown courier' });
+        byKey.set(key, list);
+      }
+    }
+  }
+
+  const flags: Flag[] = [];
+  for (const [key, claimants] of byKey) {
+    if (claimants.length < 2) continue;
+    const [kind, date] = key.split('|');
+    const entityLabel = kind === 'merchant' ? 'Store' : 'Courier';
+    const entityName = claimants[0]?.entityName ?? 'Unknown';
+    const names = claimants.map((c) => nameByUser.get(c.userId) ?? 'Unknown').join(', ');
+    flags.push({
+      kind: 'duplicate_claim',
+      userId: claimants[0].userId,
+      displayName: entityName,
+      date,
+      text: `${entityLabel} claimed by ${names}`,
+    });
   }
   return flags;
 }
@@ -407,32 +487,53 @@ export async function buildGmOverview(
     const start = weekStart > filters.from ? weekStart : filters.from;
     const end = weekEnd < filters.to ? weekEnd : filters.to;
     const weekPulses = pulses.filter((p) => p.report_date >= weekStart && p.report_date <= weekEnd);
+    const cityAdminPulses = weekPulses.filter((p) => p.pulse_role === 'city_admin');
+    const engineerPulses = weekPulses.filter((p) => p.pulse_role === 'engineer');
     const cityOrderValues = ordersCities.map((c) => orders.get(`${c}|${weekStart}`) ?? null);
+    const weekCityReports = weeklies.filter((w) => {
+      if (w.week_start_date !== weekStart) return false;
+      const member = roster.find((m) => m.user_id === w.user_id);
+      return member?.pulse_role === 'city_admin';
+    });
+    // Person-days: calendar reporting days × people in the filtered roster (not calendar days alone).
+    const calendarDays = start <= end ? expectedReportingDaysBetween(start, end).length : 0;
+    const expectedPersonDays = calendarDays * roster.length;
     return {
       weekStart,
       weekEnd,
-      expectedDays: start <= end ? expectedReportingDaysBetween(start, end).length : 0,
+      expectedDays: expectedPersonDays,
       submittedDays: weekPulses.length,
-      merchants_contacted: sumOrNull(weekPulses.map((p) => p.merchants_contacted)),
-      merchants_signed_up: sumOrNull(weekPulses.map((p) => p.merchants_signed_up)),
-      couriers_contacted: sumOrNull(weekPulses.map((p) => p.couriers_contacted)),
-      couriers_recruited: sumOrNull(weekPulses.map((p) => p.couriers_recruited)),
+      merchants_contacted: sumOrNull(cityAdminPulses.map((p) => p.merchants_contacted)),
+      merchants_signed_up: sumOrNull(cityAdminPulses.map((p) => p.merchants_signed_up)),
+      couriers_contacted: sumOrNull(cityAdminPulses.map((p) => p.couriers_contacted)),
+      couriers_recruited: sumOrNull(cityAdminPulses.map((p) => p.couriers_recruited)),
       orders_completed: sumOrNull(cityOrderValues),
+      social_media_posts: sumOrNull(weekCityReports.map((w) => w.social_media_post_count)),
+      engineer_entries: engineerPulses.length ? engineerPulses.length : null,
     };
   });
 
   const trendSeries = (key: keyof TrendPoint) => trend.map((t) => t[key] as number | null);
-  const metricKeys = [...CITY_ADMIN_METRICS, 'orders_completed'] as const;
+  const roleFilter = filters.pulseRole;
+  const metricKeys: string[] =
+    roleFilter === 'engineer'
+      ? ['engineer_entries', 'submittedDays']
+      : roleFilter === 'city_admin'
+        ? [...CITY_ADMIN_METRICS, 'orders_completed']
+        : [...CITY_ADMIN_METRICS, 'orders_completed', 'engineer_entries'];
   const metrics: SummaryMetric[] = metricKeys.map((key) => {
-    const series = trendSeries(key);
-    const value = sumOrNull(series);
+    const series = trendSeries(key as keyof TrendPoint);
+    const value =
+      key === 'submittedDays'
+        ? series.reduce<number | null>((acc, n) => (typeof n === 'number' ? (acc ?? 0) + n : acc), null)
+        : sumOrNull(series);
     let source: MetricSource = 'missing';
     if (key === 'orders_completed') {
       source = value === null ? 'unavailable' : 'calculated';
     } else if (value !== null) {
       source = 'submitted';
     }
-    return { key, label: METRIC_LABELS[key], value, source, change: changeBetweenLastTwo(series) };
+    return { key, label: METRIC_LABELS[key] ?? key, value, source, change: changeBetweenLastTwo(series) };
   });
 
   const missingDays = people
@@ -447,8 +548,10 @@ export async function buildGmOverview(
     )
     .sort((a, b) => (a.weekStart < b.weekStart ? 1 : -1));
 
-  const flags = roster
-    .flatMap((m) => flagsFor(m, pulsesByUser.get(m.user_id) ?? [], weekliesByUser.get(m.user_id) ?? []))
+  const flags = [
+    ...roster.flatMap((m) => flagsFor(m, pulsesByUser.get(m.user_id) ?? [], weekliesByUser.get(m.user_id) ?? [])),
+    ...duplicateClaimFlags(pulses, nameByUser),
+  ]
     .sort((a, b) => (a.date < b.date ? 1 : -1))
     .slice(0, 200);
 
@@ -510,7 +613,7 @@ export async function buildGmOverview(
   };
 }
 
-/** GM Home: everything since launch at a glance, plus every open priority (not only the current week). */
+/** MD Home: everything since launch at a glance, plus every open priority (not only the current week). */
 export async function buildGmHome(client: SupabaseClient, now: Date) {
   const window = sinceLaunchWindow(now);
   const overview = await buildGmOverview(

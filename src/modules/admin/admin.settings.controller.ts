@@ -1,9 +1,19 @@
 import { Request, Response } from 'express';
 import { AdminSettingsService } from './admin.settings.service';
+import { AdminPaymentsService } from './admin.payments.service';
+import { AdminGalleryService } from './admin.gallery.service';
 
 const service = new AdminSettingsService();
+const paymentsService = new AdminPaymentsService();
+const galleryService = new AdminGalleryService();
 
 export class AdminSettingsController {
+    async getPaymentsOverview(req: Request, res: Response) {
+        const origin = `${req.protocol}://${req.get('host')}`;
+        const result = await paymentsService.getOverview(origin);
+        return res.status(200).json(result);
+    }
+
     async getBusinessSettings(_req: Request, res: Response) {
         const result = await service.getBusinessSettings();
         return res.status(result.success ? 200 : 500).json(result);
@@ -192,13 +202,17 @@ export class AdminSettingsController {
         return res.status(result.success ? 200 : 400).json(result);
     }
 
-    async getGallery(_req: Request, res: Response) {
-        const result = await service.getGallery();
+    async getGallery(req: Request, res: Response) {
+        const result = await galleryService.list({
+            folder: req.query.folder as string | undefined,
+            search: req.query.search as string | undefined,
+            limit: Number(req.query.limit) || undefined,
+        });
         return res.status(200).json(result);
     }
 
-    async updateGallery(req: Request, res: Response) {
-        const result = await service.updateGallery(req.body?.files ?? req.body);
+    async deleteGalleryFile(req: Request, res: Response) {
+        const result = await galleryService.remove(req.body?.path ?? req.query.path);
         return res.status(result.success ? 200 : 400).json(result);
     }
 

@@ -87,7 +87,7 @@ export class ServiceabilityService {
         const { data: merchants, error } = await supabase
             .from('merchants')
             .select('id, city, latitude, longitude')
-            .or('verification_status.eq.verified,verified.eq.true')
+            .eq('verification_status', 'verified')
             .not('status', 'in', '("suspended","banned","deleted","rejected")')
             .not('latitude', 'is', null)
             .not('longitude', 'is', null)
@@ -144,6 +144,29 @@ export class ServiceabilityService {
             // ignore
         }
         return DEFAULT_MAX_MARKET_RADIUS_KM;
+    }
+
+    /**
+     * Public list of where Sendo delivers: active zones plus configured service locations.
+     * Used by the apps before sign-in, so it exposes no personal or merchant-private data.
+     */
+    async listLocations() {
+        const [zonesRes, locationsRes] = await Promise.all([
+            supabase.from('zones').select('id, name, status').eq('status', true).limit(500),
+            supabase.from('service_locations').select('*').limit(500),
+        ]);
+
+        if (zonesRes.error) throw new Error(zonesRes.error.message);
+        if (locationsRes.error) throw new Error(locationsRes.error.message);
+
+        return {
+            zones: (zonesRes.data || []).map((z: any) => ({
+                id: z.id,
+                name: z.name,
+                city: this.inferCityFromZoneName(z.name),
+            })),
+            service_locations: locationsRes.data || [],
+        };
     }
 
     private inferCityFromZoneName(name?: string | null): string | null {
