@@ -349,5 +349,80 @@ export class PaystackService {
             raw: data,
         };
     }
+
+    /**
+     * Create or retrieve a Paystack NUBAN transfer recipient for store payouts.
+     */
+    async createTransferRecipient(input: {
+        name: string;
+        accountNumber: string;
+        bankCode: string;
+        currency?: string;
+    }): Promise<{ recipientCode: string; raw: any }> {
+        this.assertConfigured();
+
+        const response = await axios.post(
+            `${PAYSTACK_BASE_URL}/transferrecipient`,
+            {
+                type: 'nuban',
+                name: String(input.name).trim(),
+                account_number: String(input.accountNumber).trim(),
+                bank_code: String(input.bankCode).trim(),
+                currency: input.currency || 'NGN',
+            },
+            { headers: this.headers, timeout: 20000 },
+        );
+
+        const data = response.data?.data;
+        if (!response.data?.status || !data?.recipient_code) {
+            throw new Error(response.data?.message || 'Failed to create Paystack transfer recipient');
+        }
+
+        return {
+            recipientCode: String(data.recipient_code),
+            raw: data,
+        };
+    }
+
+    /**
+     * Initiate an idempotent Paystack transfer from SENDO balance to a recipient.
+     */
+    async initiateTransfer(input: {
+        amountNaira: number;
+        recipientCode: string;
+        reference: string;
+        reason?: string;
+    }): Promise<{ transferCode: string; reference: string; status: string; raw: any }> {
+        this.assertConfigured();
+
+        const amountKobo = Math.round(Number(input.amountNaira) * 100);
+        if (!Number.isFinite(amountKobo) || amountKobo <= 0) {
+            throw new Error('Transfer amount must be greater than zero');
+        }
+
+        const response = await axios.post(
+            `${PAYSTACK_BASE_URL}/transfer`,
+            {
+                source: 'balance',
+                amount: amountKobo,
+                recipient: String(input.recipientCode).trim(),
+                reference: String(input.reference).trim(),
+                reason: input.reason || 'SENDO Errand Store Payout',
+            },
+            { headers: this.headers, timeout: 25000 },
+        );
+
+        const data = response.data?.data;
+        if (!response.data?.status || !data) {
+            throw new Error(response.data?.message || 'Failed to initiate Paystack transfer');
+        }
+
+        return {
+            transferCode: String(data.transfer_code || ''),
+            reference: String(data.reference || input.reference),
+            status: String(data.status || 'pending').toLowerCase(),
+            raw: data,
+        };
+    }
 }
 

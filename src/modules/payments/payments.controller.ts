@@ -7,6 +7,7 @@ import { AuthRequest } from '../../common/middleware/auth.middleware';
 import { sendResponse } from '../../common/utils/response';
 import { getPaginationOptions, formatPaginatedResponse } from '../../common/utils/pagination';
 import { PaystackService, PAYSTACK_CALLBACK_URL } from './paystack.service';
+import { ErrandService } from '../errands/errand.service';
 
 const paymentsService = new PaymentsService();
 const walletService = new WalletService();
@@ -294,6 +295,18 @@ export class PaymentsController {
 
                 console.log(`[PAYSTACK_WEBHOOK] Processing charge.success: Ref=${reference}, Amount=₦${parsedAmount}, Channel=${channel}, Email=${customerEmail}`);
 
+                // 0. SENDO Errand Payments (Upfront Fees & Stop Basket)
+                if (reference.startsWith('ERRAND_FEES_')) {
+                    const errandOrderId = reference.replace('ERRAND_FEES_', '');
+                    await new ErrandService().markFeesPaid(errandOrderId, reference);
+                    return res.status(200).json({ status: 'SUCCESS' });
+                }
+                if (reference.startsWith('ERRAND_BASKET_')) {
+                    const stopId = reference.replace('ERRAND_BASKET_', '');
+                    await new ErrandService().markStopBasketPaid(stopId, reference);
+                    return res.status(200).json({ status: 'SUCCESS' });
+                }
+
                 // 1. Order Checkout Payment
                 const orderId = (data.metadata?.order_id || data.metadata?.orderId) ||
                     (reference.startsWith('ORDER_') ? reference.split('ORDER_')[1] : null);
@@ -439,6 +452,13 @@ export class PaymentsController {
                 } catch (pushErr: any) {
                     console.error('[PAYSTACK_WEBHOOK] Push notification error:', pushErr.message);
                 }
+            } else if (
+                event === 'transfer.success' ||
+                event === 'transfer.failed' ||
+                event === 'transfer.reversed'
+            ) {
+                await new ErrandService().handleTransferWebhook(event, data);
+                return res.status(200).json({ status: 'SUCCESS' });
             }
 
             return res.status(200).json({ status: 'SUCCESS' });
