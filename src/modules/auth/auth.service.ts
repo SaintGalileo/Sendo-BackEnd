@@ -154,8 +154,8 @@ export class AuthService {
         ]);
 
         if (error) {
-            console.error('Error storing OTP:', error);
-            return { success: false, message: 'Failed to generate OTP' };
+            console.error('[AUTH] Error storing OTP:', error);
+            return { success: false, message: 'We could not send a verification code right now. Please try again.' };
         }
 
         // Termii Integration
@@ -177,8 +177,8 @@ export class AuthService {
                 return { success: true, message: `OTP generated (Debug): ${otpCode}` };
             }
         } catch (err: any) {
-            console.error('Termii API Error:', err.response?.data || err.message);
-            return { success: false, message: 'Failed to send SMS via Termii' };
+            console.error('[AUTH] Termii API Error:', err.response?.data || err.message);
+            return { success: false, message: 'We could not send the verification SMS right now. Please try again.' };
         }
     }
 
@@ -479,7 +479,7 @@ export class AuthService {
             
             if (error) {
                 console.error('Error updating consumer profile:', error);
-                return { success: false, message: `Failed to update consumer: ${error.message}` };
+                return { success: false, message: 'We could not update your account details. Please try again.' };
             }
             userData = data;
         } else {
@@ -500,7 +500,7 @@ export class AuthService {
             
             if (error) {
                 console.error('Error creating consumer profile:', error);
-                return { success: false, message: `Failed to create consumer: ${error.message}` };
+                return { success: false, message: 'We could not create your account right now. Please try again.' };
             }
             userData = data;
         }
@@ -618,7 +618,10 @@ export class AuthService {
                 .eq('id', existingUser.id)
                 .select()
                 .single();
-            if (error) return { success: false, message: `Failed to update user profile: ${error.message}` };
+            if (error) {
+                console.error('[AUTH] Failed to update user profile:', error);
+                return { success: false, message: 'We could not update your profile right now. Please try again.' };
+            }
             userData = data;
         } else {
             const insertPayload: Record<string, any> = {
@@ -635,7 +638,10 @@ export class AuthService {
                 .insert([insertPayload])
                 .select()
                 .single();
-            if (error) return { success: false, message: `Failed to create user profile: ${error.message}` };
+            if (error) {
+                console.error('[AUTH] Failed to create user profile:', error);
+                return { success: false, message: 'We could not create your account right now. Please try again.' };
+            }
             userData = data;
         }
 
@@ -652,7 +658,7 @@ export class AuthService {
 
         if (courierError) {
             console.error('Error creating/updating courier sub-profile:', courierError);
-            return { success: false, message: `Failed to save courier profile: ${courierError.message}` };
+            return { success: false, message: 'We could not complete your courier registration. Please try again.' };
         }
 
         return { success: true, message: 'Courier registration successful', data: userData, token: this.generateAuthToken(userData, [], true) };
@@ -809,7 +815,10 @@ export class AuthService {
                 .eq('id', existingUser.id)
                 .select()
                 .single();
-            if (error) return { success: false, message: `Failed to update user profile: ${error.message}` };
+            if (error) {
+                console.error('[AUTH] Failed to update user profile:', error);
+                return { success: false, message: 'We could not update your profile right now. Please try again.' };
+            }
             userData = data;
         } else {
             if (!resolvedFirstName || !resolvedLastName) {
@@ -828,7 +837,10 @@ export class AuthService {
                 .insert([userInsert])
                 .select()
                 .single();
-            if (error) return { success: false, message: `Failed to create user profile: ${error.message}` };
+            if (error) {
+                console.error('[AUTH] Failed to create user profile:', error);
+                return { success: false, message: 'We could not create your account right now. Please try again.' };
+            }
             userData = data;
         }
 
@@ -896,7 +908,7 @@ export class AuthService {
 
         if (merchantError) {
             console.error('Error creating/updating merchant sub-profile:', merchantError);
-            return { success: false, message: `Failed to save merchant profile: ${merchantError.message}` };
+            return { success: false, message: 'We could not complete your store registration. Please try again.' };
         }
 
         // Fetch ALL merchants for user_id to ensure complete list returned & roles populated correctly
@@ -1946,7 +1958,8 @@ export class AuthService {
             }
 
             if (insertErr || !inserted) {
-                return { success: false, message: insertErr?.message || 'Failed to save user profile' };
+                console.error('[AUTH] Failed to save social user profile:', insertErr);
+                return { success: false, message: 'We could not complete your sign-in right now. Please try again.' };
             }
             userData = inserted;
         } else {
