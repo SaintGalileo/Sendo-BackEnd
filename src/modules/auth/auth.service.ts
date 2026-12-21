@@ -1910,18 +1910,27 @@ export class AuthService {
             // Column may not be migrated yet; fall back to email lookup
         }
 
-        // 2. Fall back to email lookup
+        // 2. Fall back to email lookup (prefer row matching requested role if multiple exist)
         if (!userData && normalizedEmail) {
-            const { data: byEmail } = await supabase
+            const { data: emailMatches } = await supabase
                 .from('users')
                 .select('*')
-                .ilike('email', normalizedEmail)
-                .limit(1)
-                .maybeSingle();
-            if (byEmail) {
-                userData = byEmail;
+                .ilike('email', normalizedEmail);
+            if (Array.isArray(emailMatches) && emailMatches.length > 0) {
+                const targetRole =
+                    params.role === 'merchant'
+                        ? 'merchant'
+                        : params.role === 'courier' || params.role === 'rider'
+                          ? 'courier'
+                          : 'consumer';
+                userData =
+                    emailMatches.find((u: any) => u.role === targetRole) ||
+                    emailMatches[0];
             }
         }
+        console.log(
+            `[SOCIAL_AUTH] provider=${params.provider} email=${normalizedEmail || 'none'} matchedUser=${userData?.id || 'new'}`,
+        );
 
         // 3. Immediately persist first-login user data (especially Apple email & fullName)
         if (!userData) {
@@ -2030,7 +2039,7 @@ export class AuthService {
             };
         }
 
-        if ((!requestedRole || requestedRole === 'consumer') && (!userData.first_name || !userData.last_name || !userData.date_of_birth)) {
+        if ((!requestedRole || requestedRole === 'consumer') && (!userData.first_name || !userData.last_name)) {
             return {
                 success: true,
                 message: 'Social login verified. Complete profile registration.',
