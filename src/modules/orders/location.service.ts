@@ -249,12 +249,7 @@ export class LocationService {
         return distanceKm;
     }
 
-    /**
-     * Calculates the delivery fee based on distance and ride type.
-     * Pricing:
-     * - Bike (Faster): ₦1,500 base + ₦100/km + ₦300 surcharge
-     * - Bicycle (Save): ₦1,000 base + ₦100/km + ₦300 surcharge
-     */
+    /** Distance × the vehicle's per-km rate from `vehicle_categories`, rounded to the nearest 50. */
     calculateDeliveryFee(
         distanceKm: number,
         options?: { vehicleType?: string | null } | DeliveryRideType,
@@ -286,6 +281,13 @@ export class LocationService {
         return this.vehiclePricing.find((v) => v.name === key) ?? null;
     }
 
+    /** Flat POS courier→store amount for this vehicle, else the global `pickup_leg_flat_fee`. */
+    posPickupFlatFee(vehicleType?: string | null): number {
+        const own = this.vehiclePricingFor(vehicleType)?.posPickupFee;
+        if (own != null && own > 0) return own;
+        return Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0);
+    }
+
     /**
      * Reloads `delivery_config` and `vehicle_categories` at most once a minute.
      * The fee methods stay synchronous and use the last loaded values; a failed load keeps the previous ones.
@@ -302,11 +304,12 @@ export class LocationService {
                 if (!cfg.error) this.pricing = sanitizePricingConfig(cfg.data as Record<string, unknown> | null);
                 if (!vehicles.error) {
                     this.vehiclePricing = (vehicles.data || [])
-                        .filter((v: any) => v.status !== false && Number(v.base_fee) > 0)
+                        .filter((v: any) => v.status !== false && Number(v.per_km_charge) > 0)
                         .map((v: any) => ({
                             name: String(v.name || '').trim().toLowerCase(),
-                            baseFee: Number(v.base_fee),
-                            perKmCharge: Math.max(0, Number(v.per_km_charge) || 0),
+                            perKmCharge: Number(v.per_km_charge),
+                            // `vehicle_categories.base_fee` holds the vehicle's POS pickup fee.
+                            posPickupFee: Number(v.base_fee) > 0 ? Number(v.base_fee) : null,
                         }))
                         .filter((v: VehiclePricing) => v.name);
                 }
@@ -323,7 +326,7 @@ export class LocationService {
     /**
      * Two-leg delivery pricing. Full fee = pickup (courier→store) + dropoff (store→customer).
      * Pickup uses live courier GPS when that point is known. The flat pickup amount
-     * (`delivery_config.pickup_leg_flat_fee`, default ₦1000) is only for a dashboard POS order,
+     * (per vehicle, else `delivery_config.pickup_leg_flat_fee`) is only for a dashboard POS order,
      * where the assigned courier has no live location. It is the pickup leg alone, never the
      * whole delivery fee, and customer-app quotes leave it off.
      */
@@ -354,9 +357,7 @@ export class LocationService {
             dropoffRaw = await this.calculateDistance(merchantPoint, customerPoint, options);
         }
 
-        const flatPickup = options?.posPickupFlatFee
-            ? Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0)
-            : 0;
+        const flatPickup = options?.posPickupFlatFee ? this.posPickupFlatFee(vehicleType) : 0;
         const dropoffFee = this.calculateDeliveryFee(dropoffRaw, { vehicleType });
         const pickupFee = includesPickupLeg
             ? this.calculateDeliveryFee(pickupRaw, { vehicleType })
@@ -439,9 +440,7 @@ export class LocationService {
 
         const first = orderedStores[0];
         const last = orderedStores[orderedStores.length - 1];
-        const flatPickup = options?.posPickupFlatFee
-            ? Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0)
-            : 0;
+        const flatPickup = options?.posPickupFlatFee ? this.posPickupFlatFee(options?.vehicleType) : 0;
         const legs: MultiStoreLeg[] = [];
         const feeOpts = { vehicleType: options?.vehicleType };
 
