@@ -1,3 +1,5 @@
+import { zonedClock } from './lagosTime';
+
 /**
  * Checks if a merchant is currently available for orders.
  * A merchant is available if:
@@ -18,13 +20,11 @@ export const isMerchantAvailable = (merchant: any): boolean => {
         return false;
     }
 
-    // Evaluate against canonical store timezone (Africa/Lagos, fixed UTC+1)
-    // so store open/closed status is identical regardless of server or user timezone.
-    const watNow = new Date(Date.now() + 60 * 60 * 1000);
+    // Opening hours are local to the merchant, not to the server (Render runs in UTC).
+    // A merchant can carry its own timezone; otherwise Africa/Lagos applies.
+    const { dayName: currentDayName, time: currentTimeString } = zonedClock(new Date(), merchant.timezone);
 
     // 2. Active Days Check
-    const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-    const currentDayName = dayNames[watNow.getUTCDay()];
 
     if (merchant.active_days && Array.isArray(merchant.active_days) && merchant.active_days.length > 0) {
         // Ensure case-insensitive comparison
@@ -54,8 +54,7 @@ export const isMerchantAvailable = (merchant: any): boolean => {
         return (parts[0] || 0) * 3600 + (parts[1] || 0) * 60 + (parts[2] || 0);
     };
 
-    const currentSeconds =
-        watNow.getUTCHours() * 3600 + watNow.getUTCMinutes() * 60 + watNow.getUTCSeconds();
+    const currentSeconds = parseTimeToSeconds(currentTimeString) ?? 0;
     const openSec = parseTimeToSeconds(merchant.opening_time);
     const closeSec = parseTimeToSeconds(merchant.closing_time);
     if (openSec === null || closeSec === null) return true;

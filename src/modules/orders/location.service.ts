@@ -1,6 +1,14 @@
 import axios from 'axios';
 import dotenv from 'dotenv';
 import { haversineDistanceKm } from '../../common/utils/geo.util';
+import { MAX_ACTIVE_COURIER_ORDERS } from '../../common/constants/dispatch';
+import {
+    DEFAULT_PRICING,
+    computeDeliveryFee,
+    sanitizePricingConfig,
+    type PricingConfig,
+    type VehiclePricing,
+} from '../../common/utils/deliveryPricing';
 import { supabase } from '../../config/supabase';
 
 dotenv.config();
@@ -12,6 +20,14 @@ export const DELIVERY_SURCHARGE = 300;
 export const COURIER_EARNING_SHARE = 0.8;
 export const MAX_NEAREST_COURIER_PICKUP_KM = 22;
 export const MAX_BICYCLE_PICKUP_KM = 10;
+/** Urban motorcycle courier average including traffic (used for POS ETA). */
+export const COURIER_AVG_SPEED_KMH = 22;
+/** Minutes assumed when pickup is a flat fee (no live courier GPS distance). */
+export const FLAT_PICKUP_ETA_MINUTES = 8;
+/** Dwell time at each store pickup stop. */
+export const STORE_STOP_ETA_MINUTES = 4;
+/** Customer handoff buffer. */
+export const DROPOFF_HANDOFF_ETA_MINUTES = 3;
 
 export type DeliveryRideType = 'bike' | 'bicycle';
 
@@ -21,6 +37,7 @@ export function normalizeRideType(raw?: unknown): DeliveryRideType {
     return 'bike';
 }
 
+const PRICING_TTL_MS = 60 * 1000;
 const DISTANCE_CACHE_TTL_MS = 5 * 60 * 1000;
 const DISTANCE_CACHE_MAX_ENTRIES = 1000;
 
@@ -30,9 +47,60 @@ export type TwoLegPricing = {
     pickupDistanceKm: number;
     dropoffDistanceKm: number;
     totalDistanceKm: number;
+    /** Courier→store leg amount (distance-priced or flat fallback). */
+    pickupFee: number;
+    /** Store→customer leg amount (always distance-priced). */
+    dropoffFee: number;
+    /** Full delivery fee = pickupFee + dropoffFee (then max-capped). */
     fee: number;
     courierEarning: number;
     includesPickupLeg: boolean;
+    usedPickupFlatFee?: boolean;
+    pickupFlatFee?: number;
+};
+
+export type MultiStoreStop = {
+    id: string;
+    name: string;
+    point: LatLng;
+};
+
+export type MultiStoreLeg = {
+    kind: 'pickup' | 'inter_store' | 'dropoff';
+    from_label: string;
+    to_label: string;
+    from_merchant_id?: string;
+    to_merchant_id?: string;
+    distance_km: number;
+    fee: number;
+};
+
+export type MultiStorePricing = {
+    /** Pickup order: closest-to-courier first (fallback without GPS: end at closest-to-customer). */
+    orderedStores: Array<
+        MultiStoreStop & {
+            sequence: number;
+            distance_to_customer_km: number;
+            distance_to_courier_km?: number | null;
+        }
+    >;
+    legs: MultiStoreLeg[];
+    pickupFee: number;
+    interStoreFee: number;
+    dropoffFee: number;
+    fee: number;
+    courierEarning: number;
+    pickupDistanceKm: number;
+    interStoreDistanceKm: number;
+    dropoffDistanceKm: number;
+    totalDistanceKm: number;
+    includesPickupLeg: boolean;
+    usedPickupFlatFee: boolean;
+    pickupFlatFee: number;
+    /** Estimated minutes from trip distance + store stops. */
+    etaMinutes: number;
+    /** Per-store fee share so multi POS orders do not each charge a full trip. */
+    allocations: Array<{ merchant_id: string; fee: number }>;
 };
 
 export type RankedCourierCandidate = {
@@ -56,7 +124,7 @@ const ACTIVE_DISPATCH_STATUSES = [
     'on_the_way',
 ];
 
-const MAX_ACTIVE_ORDERS_FOR_RANKING = 3;
+const MAX_ACTIVE_ORDERS_FOR_RANKING = MAX_ACTIVE_COURIER_ORDERS;
 
 export function isValidLatLng(point: unknown): point is LatLng {
     if (!point || typeof point !== 'object') return false;
@@ -91,6 +159,21 @@ export function parseLatLng(lat: unknown, lng: unknown): LatLng | null {
 
 function round2(n: number): number {
     return Math.round(n * 100) / 100;
+}
+
+/** Travel + stop buffers from the priced trip distance. */
+export function estimateCourierEtaMinutes(input: {
+    totalDistanceKm: number;
+    storeCount: number;
+    usedPickupFlatFee?: boolean;
+}): number {
+    const distanceKm = Math.max(0, Number(input.totalDistanceKm) || 0);
+    const stores = Math.max(1, Math.floor(Number(input.storeCount) || 1));
+    const travelMinutes = (distanceKm / COURIER_AVG_SPEED_KMH) * 60;
+    const flatPickupBuffer = input.usedPickupFlatFee ? FLAT_PICKUP_ETA_MINUTES : 0;
+    const stopBuffer = stores * STORE_STOP_ETA_MINUTES;
+    const total = travelMinutes + flatPickupBuffer + stopBuffer + DROPOFF_HANDOFF_ETA_MINUTES;
+    return Math.max(5, Math.round(total));
 }
 
 export class LocationService {
@@ -172,30 +255,91 @@ export class LocationService {
      * - Bike (Faster): ₦1,500 base + ₦100/km + ₦300 surcharge
      * - Bicycle (Save): ₦1,000 base + ₦100/km + ₦300 surcharge
      */
-    calculateDeliveryFee(distanceKm: number, rideType: DeliveryRideType = 'bike'): number {
-        const safeDistance = Math.max(0, Number(distanceKm) || 0);
-        const base = rideType === 'bicycle' ? BASE_BICYCLE_FEE : BASE_DELIVERY_FEE;
-        const totalFee = base + (safeDistance * PER_KM_DELIVERY_FEE) + DELIVERY_SURCHARGE;
-
-        // Round to nearest hundred (e.g., 1900, 2100)
-        return Math.round(totalFee / 100) * 100;
+    calculateDeliveryFee(
+        distanceKm: number,
+        options?: { vehicleType?: string | null } | DeliveryRideType,
+    ): number {
+        void this.refreshPricing();
+        const vehicleType = typeof options === 'string' ? options : options?.vehicleType;
+        return computeDeliveryFee(distanceKm, this.pricing, this.vehiclePricingFor(vehicleType));
     }
 
-    /** Calculates the courier's share (80%) of a delivery fee rounded to 2 decimals. */
+    /** Calculates the courier's share of a delivery fee (set by `courier_commission_percent`) rounded to 2 decimals. */
     calculateCourierEarning(deliveryFee: number): number {
-        return round2(Math.max(0, Number(deliveryFee) || 0) * COURIER_EARNING_SHARE);
+        void this.refreshPricing();
+        return round2(Math.max(0, Number(deliveryFee) || 0) * this.pricing.courierShare);
+    }
+
+    /** Live pricing in use right now: `delivery_config` merged with safe defaults. */
+    getPricing(): PricingConfig {
+        return this.pricing;
+    }
+
+    private pricing: PricingConfig = { ...DEFAULT_PRICING };
+    private vehiclePricing: VehiclePricing[] = [];
+    private pricingLoadedAt = 0;
+    private pricingLoading: Promise<void> | null = null;
+
+    private vehiclePricingFor(vehicleType?: string | null): VehiclePricing | null {
+        const key = String(vehicleType ?? '').trim().toLowerCase();
+        if (!key) return null;
+        return this.vehiclePricing.find((v) => v.name === key) ?? null;
     }
 
     /**
-     * Calculates two-leg delivery pricing (courier -> merchant + merchant -> customer).
-     * When no courier location is available, computes the merchant -> customer leg only.
+     * Reloads `delivery_config` and `vehicle_categories` at most once a minute.
+     * The fee methods stay synchronous and use the last loaded values; a failed load keeps the previous ones.
+     */
+    async refreshPricing(force = false): Promise<void> {
+        if (!force && Date.now() - this.pricingLoadedAt < PRICING_TTL_MS) return;
+        if (this.pricingLoading) return this.pricingLoading;
+        this.pricingLoading = (async () => {
+            try {
+                const [cfg, vehicles] = await Promise.all([
+                    supabase.from('delivery_config').select('*').eq('id', 'default').maybeSingle(),
+                    supabase.from('vehicle_categories').select('name, base_fee, per_km_charge, status'),
+                ]);
+                if (!cfg.error) this.pricing = sanitizePricingConfig(cfg.data as Record<string, unknown> | null);
+                if (!vehicles.error) {
+                    this.vehiclePricing = (vehicles.data || [])
+                        .filter((v: any) => v.status !== false && Number(v.base_fee) > 0)
+                        .map((v: any) => ({
+                            name: String(v.name || '').trim().toLowerCase(),
+                            baseFee: Number(v.base_fee),
+                            perKmCharge: Math.max(0, Number(v.per_km_charge) || 0),
+                        }))
+                        .filter((v: VehiclePricing) => v.name);
+                }
+            } catch (err: any) {
+                console.warn('[PRICING] Could not reload delivery config:', err?.message || err);
+            } finally {
+                this.pricingLoadedAt = Date.now();
+                this.pricingLoading = null;
+            }
+        })();
+        return this.pricingLoading;
+    }
+
+    /**
+     * Two-leg delivery pricing. Full fee = pickup (courier→store) + dropoff (store→customer).
+     * Pickup uses live courier GPS when that point is known. The flat pickup amount
+     * (`delivery_config.pickup_leg_flat_fee`, default ₦1000) is only for a dashboard POS order,
+     * where the assigned courier has no live location. It is the pickup leg alone, never the
+     * whole delivery fee, and customer-app quotes leave it off.
      */
     async calculateTwoLegTrip(
         courierPoint: LatLng | null,
         merchantPoint: LatLng,
         customerPoint: LatLng,
-        options?: { useCache?: boolean; rideType?: DeliveryRideType },
+        options?: {
+            useCache?: boolean;
+            vehicleType?: string | null;
+            rideType?: DeliveryRideType;
+            posPickupFlatFee?: boolean;
+        },
     ): Promise<TwoLegPricing> {
+        const vehicleType = options?.vehicleType ?? options?.rideType ?? null;
+        await this.refreshPricing();
         let pickupRaw = 0;
         let dropoffRaw: number;
         let includesPickupLeg = false;
@@ -210,17 +354,192 @@ export class LocationService {
             dropoffRaw = await this.calculateDistance(merchantPoint, customerPoint, options);
         }
 
-        const totalRaw = pickupRaw + dropoffRaw;
-        const fee = this.calculateDeliveryFee(totalRaw, options?.rideType ?? 'bike');
+        const flatPickup = options?.posPickupFlatFee
+            ? Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0)
+            : 0;
+        const dropoffFee = this.calculateDeliveryFee(dropoffRaw, { vehicleType });
+        const pickupFee = includesPickupLeg
+            ? this.calculateDeliveryFee(pickupRaw, { vehicleType })
+            : flatPickup;
+
+        // Distance legs are already max-capped in computeDeliveryFee. Do not re-cap the
+        // combined total — that made flat pickup (₦1000) + maxed dropoff (₦10000) display
+        // as ₦10000 and silently drop the pickup leg.
+        const fee = pickupFee + dropoffFee;
+
         const courierEarning = this.calculateCourierEarning(fee);
 
         return {
             pickupDistanceKm: round2(pickupRaw),
             dropoffDistanceKm: round2(dropoffRaw),
-            totalDistanceKm: round2(totalRaw),
+            totalDistanceKm: round2(pickupRaw + dropoffRaw),
+            pickupFee,
+            dropoffFee,
             fee,
             courierEarning,
             includesPickupLeg,
+            usedPickupFlatFee: !includesPickupLeg && flatPickup > 0,
+            pickupFlatFee: !includesPickupLeg ? flatPickup : 0,
+        };
+    }
+
+    /**
+     * One courier multi-store trip for POS carts spanning several merchants.
+     * Order: closest store to the courier first, then remaining stores, then dropoff once.
+     * Without courier GPS: visit farther-from-customer stores first and end at the closest
+     * (short final dropoff). A dashboard POS quote passes posPickupFlatFee so the first stop
+     * uses the flat pickup leg. Other quotes leave that leg at zero.
+     * Fee = one pickup (flat or courier→first) + store→store hops + one last-store→customer dropoff.
+     */
+    async calculateMultiStoreTrip(
+        courierPoint: LatLng | null,
+        stores: MultiStoreStop[],
+        customerPoint: LatLng,
+        options?: { useCache?: boolean; vehicleType?: string | null; posPickupFlatFee?: boolean },
+    ): Promise<MultiStorePricing> {
+        await this.refreshPricing();
+        if (!stores.length) {
+            throw new Error('At least one store is required for a delivery quote');
+        }
+        if (!isValidLatLng(customerPoint)) {
+            throw new Error('Customer location is required for a delivery quote');
+        }
+
+        const unique = new Map<string, MultiStoreStop>();
+        for (const store of stores) {
+            if (!store?.id || !isValidLatLng(store.point)) continue;
+            unique.set(String(store.id), {
+                id: String(store.id),
+                name: String(store.name || 'Store'),
+                point: store.point,
+            });
+        }
+        const list = [...unique.values()];
+        if (!list.length) {
+            throw new Error('No stores with valid map coordinates');
+        }
+
+        const hasCourier = isValidLatLng(courierPoint);
+        const orderedStores = list
+            .map((store) => ({
+                ...store,
+                distance_to_customer_km: round2(haversineDistanceKm(store.point, customerPoint)),
+                distance_to_courier_km: hasCourier
+                    ? round2(haversineDistanceKm(courierPoint, store.point))
+                    : null,
+            }))
+            .sort((a, b) => {
+                if (hasCourier) {
+                    return (a.distance_to_courier_km ?? 0) - (b.distance_to_courier_km ?? 0);
+                }
+                // No courier GPS: end at the store closest to the customer.
+                return b.distance_to_customer_km - a.distance_to_customer_km;
+            })
+            .map((store, index) => ({ ...store, sequence: index + 1 }));
+
+        const first = orderedStores[0];
+        const last = orderedStores[orderedStores.length - 1];
+        const flatPickup = options?.posPickupFlatFee
+            ? Math.max(0, Number(this.pricing.pickupLegFlatFee) || 0)
+            : 0;
+        const legs: MultiStoreLeg[] = [];
+        const feeOpts = { vehicleType: options?.vehicleType };
+
+        let pickupRaw = 0;
+        let includesPickupLeg = false;
+        let pickupFee = flatPickup;
+        if (isValidLatLng(courierPoint)) {
+            pickupRaw = await this.calculateDistance(courierPoint, first.point, options);
+            pickupFee = this.calculateDeliveryFee(pickupRaw, feeOpts);
+            includesPickupLeg = true;
+            legs.push({
+                kind: 'pickup',
+                from_label: 'Courier',
+                to_label: first.name,
+                to_merchant_id: first.id,
+                distance_km: round2(pickupRaw),
+                fee: pickupFee,
+            });
+        } else {
+            legs.push({
+                kind: 'pickup',
+                from_label: 'Courier',
+                to_label: first.name,
+                to_merchant_id: first.id,
+                distance_km: 0,
+                fee: pickupFee,
+            });
+        }
+
+        let interStoreDistanceKm = 0;
+        let interStoreFee = 0;
+        for (let i = 0; i < orderedStores.length - 1; i++) {
+            const from = orderedStores[i];
+            const to = orderedStores[i + 1];
+            const dist = await this.calculateDistance(from.point, to.point, options);
+            const legFee = this.calculateDeliveryFee(dist, feeOpts);
+            interStoreDistanceKm += dist;
+            interStoreFee += legFee;
+            legs.push({
+                kind: 'inter_store',
+                from_label: from.name,
+                to_label: to.name,
+                from_merchant_id: from.id,
+                to_merchant_id: to.id,
+                distance_km: round2(dist),
+                fee: legFee,
+            });
+        }
+
+        const dropoffRaw = await this.calculateDistance(last.point, customerPoint, options);
+        const dropoffFee = this.calculateDeliveryFee(dropoffRaw, feeOpts);
+        legs.push({
+            kind: 'dropoff',
+            from_label: last.name,
+            to_label: 'Customer',
+            from_merchant_id: last.id,
+            distance_km: round2(dropoffRaw),
+            fee: dropoffFee,
+        });
+
+        const fee = pickupFee + interStoreFee + dropoffFee;
+        const allocations = orderedStores.map((store) => ({ merchant_id: store.id, fee: 0 }));
+        const byId = new Map(allocations.map((row) => [row.merchant_id, row]));
+        // Pickup sticks to the first stop; each hop sticks to the destination store; dropoff to the last.
+        const firstAlloc = byId.get(first.id);
+        if (firstAlloc) firstAlloc.fee += pickupFee;
+        for (const leg of legs) {
+            if (leg.kind === 'inter_store' && leg.to_merchant_id) {
+                const row = byId.get(leg.to_merchant_id);
+                if (row) row.fee += leg.fee;
+            }
+        }
+        const lastAlloc = byId.get(last.id);
+        if (lastAlloc) lastAlloc.fee += dropoffFee;
+
+        const totalDistanceKm = round2(pickupRaw + interStoreDistanceKm + dropoffRaw);
+        const usedPickupFlatFee = !includesPickupLeg && flatPickup > 0;
+        return {
+            orderedStores,
+            legs,
+            pickupFee,
+            interStoreFee,
+            dropoffFee,
+            fee,
+            courierEarning: this.calculateCourierEarning(fee),
+            pickupDistanceKm: round2(pickupRaw),
+            interStoreDistanceKm: round2(interStoreDistanceKm),
+            dropoffDistanceKm: round2(dropoffRaw),
+            totalDistanceKm,
+            includesPickupLeg,
+            usedPickupFlatFee,
+            pickupFlatFee: usedPickupFlatFee ? flatPickup : 0,
+            etaMinutes: estimateCourierEtaMinutes({
+                totalDistanceKm,
+                storeCount: orderedStores.length,
+                usedPickupFlatFee,
+            }),
+            allocations,
         };
     }
 
@@ -311,9 +630,10 @@ export class LocationService {
         const [couriersRes, activeOrdersRes, rejectionsRes] = await Promise.all([
             supabase
                 .from('couriers')
-                .select('id, user_id, name, vehicle_type, is_online, rating')
+                .select('id, user_id, name, vehicle_type, is_online, rating, status')
                 .in('id', candidateIds)
-                .eq('is_online', true),
+                .eq('is_online', true)
+                .eq('verification_status', 'verified'),
             supabase
                 .from('orders')
                 .select('courier_id')

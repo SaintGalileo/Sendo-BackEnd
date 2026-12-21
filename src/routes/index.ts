@@ -18,7 +18,9 @@ import searchRoutes from '../modules/search/search.routes';
 import { reviewRoutes, storeReviewRoutes, courierReviewRoutes } from '../modules/reviews/reviews.routes';
 import adminRoutes from '../modules/admin/admin.routes';
 import utilityRoutes from '../modules/utility/utility.routes';
+import publicRoutes from '../modules/utility/public.routes';
 import serviceabilityRoutes from '../modules/serviceability/serviceability.routes';
+import bannersRoutes from '../modules/banners/banners.routes';
 import errandRoutes from '../modules/errands/errand.routes';
 import { eodRouter } from '../modules/eod/eod.routes';
 import { authMiddleware } from '../common/middleware/auth.middleware';
@@ -39,6 +41,7 @@ router.use('/auth', authRoutes);
 router.use('/users', consumerRoutes); // profile, addresses, favorites
 router.use('/stores', storesRoutes);
 router.use('/serviceability', serviceabilityRoutes);
+router.use('/banners', bannersRoutes); // public promotional banner feed
 router.use('/products', productsRoutes);
 router.use('/cart', cartRoutes);
 router.use('/orders', ordersRoutes);
@@ -69,10 +72,13 @@ router.use('/search', searchRoutes);
 // Public utility (contact numbers)
 router.use('/utility', utilityRoutes);
 
+// Unauthenticated, whitelisted content the apps need before sign-in (legal pages, public business details)
+router.use('/public', publicRoutes);
+
 // Admin Dashboard
 router.use('/admin', adminRoutes);
 
-// EOD Pulse and GM reporting. Admin session required; GM and team gates live in eod.routes.ts.
+// EOD Pulse and MD reporting. Admin session required; MD and team gates live in eod.routes.ts.
 router.use('/eod', authMiddleware, roleMiddleware(['admin', 'super_admin']), eodRouter);
 
 router.get('/', (req, res) => {

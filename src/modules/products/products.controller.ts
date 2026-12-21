@@ -11,7 +11,7 @@ export class ProductsController {
             const product = await productsService.getProductById(req.params.productId as string);
             return sendResponse(res, 200, true, 'Product fetched successfully', product);
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 
@@ -28,7 +28,7 @@ export class ProductsController {
             const result = await productsService.getProducts(filters, pagination);
             return sendResponse(res, 200, true, 'Products fetched successfully', formatPaginatedResponse(result.data, result.totalCount, pagination.page, pagination.limit));
         } catch (error: any) {
-            return sendResponse(res, 500, false, error.message);
+            return sendResponse(res, error.statusCode || 500, false, error.message);
         }
     }
 }

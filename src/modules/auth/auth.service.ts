@@ -1,4 +1,4 @@
-import { randomUUID, createPublicKey } from 'crypto';
+import { createHash, createPublicKey, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { supabase } from '../../config/supabase';
 import { normalizePreparationTime } from '../../common/utils/prepTime.util';
 import { EmailService } from '../notifications/email.service';
@@ -9,15 +9,34 @@ import dotenv from 'dotenv';
 import { COMMERCIAL_MERCHANT_TYPES, type MerchantType } from '../admin/moduleMerchantTypes';
 import { writeAuditLog } from '../admin/admin.audit';
 import type { ClientRequestMeta } from '../../common/utils/requestMeta';
+import {
+    createAdminSession,
+    getAdminAccess,
+    revokeAdminSession,
+    revokeAdminSessions,
+} from '../../common/security/adminAccess';
 
 dotenv.config();
+
+const ADMIN_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // matches the token's 7 day expiry
 
 const TERMII_API_KEY = process.env.TERMII_API_KEY || '';
 const TERMII_URL = 'https://api.ng.termii.com/api/sms/send';
 const TERMII_SENDER_ID = process.env.TERMII_SENDER_ID || 'Sendo';
-const JWT_SECRET = process.env.JWT_SECRET || 'your_super_secret_jwt_key';
+import { JWT_SECRET } from '../../config/jwt';
 
 const emailService = new EmailService();
+
+// Admin new-device verification. Codes and trusted-device tokens are stored hashed only.
+const ADMIN_CODE_TTL_MS = 10 * 60 * 1000;
+const ADMIN_CODE_MAX_ATTEMPTS = 5;
+const TRUSTED_DEVICE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+const hashSecret = (value: string): string => createHash('sha256').update(value).digest('hex');
+// Salted with the challenge id so a leaked table doesn't reveal a usable 6-digit code.
+const hashAdminCode = (challengeId: string, code: string): string => hashSecret(`${challengeId}:${code}`);
+const safeHexEqual = (a: string, b: string): boolean =>
+    a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 function getPhoneVariants(rawPhone: string): string[] {
     const raw = String(rawPhone || '').trim();
@@ -172,9 +191,14 @@ export class AuthService {
                 console.log(`[AUTH] OTP sent via Termii to ${termii}:`, response.data);
                 return { success: true, message: 'OTP sent successfully via SMS' };
             } else {
-                console.warn('[AUTH] Missing TERMII_API_KEY. OTP not sent but logged below.');
-                console.log(`[AUTH] DEBUG OTP: ${otpCode} for ${e164}`);
-                return { success: true, message: `OTP generated (Debug): ${otpCode}` };
+                if (process.env.NODE_ENV === 'production') {
+                    console.error('[AUTH] TERMII_API_KEY is missing in production. OTP was not sent.');
+                    return { success: false, message: 'SMS provider is not configured' };
+                }
+                // Local development only: the code is written to the server log, never to the API response.
+                console.warn('[AUTH] Missing TERMII_API_KEY (dev). OTP not sent.');
+                console.log(`[AUTH] DEV OTP for ${e164}: ${otpCode}`);
+                return { success: true, message: 'OTP generated (development mode, see server log)' };
             }
         } catch (err: any) {
             console.error('[AUTH] Termii API Error:', err.response?.data || err.message);
@@ -185,28 +209,23 @@ export class AuthService {
     async verifyOTP(phone: string, otpCode: string, role?: string, addStore?: boolean): Promise<{ success: boolean; message: string; data?: any; token?: string; isNewUser?: boolean; registrationToken?: string }> {
         const { e164 } = normalizePhoneForTermii(phone);
         const phoneVariants = getPhoneVariants(e164);
-        const isDefaultOTP = otpCode === '123456';
-        let otpData: any = null;
 
-        if (isDefaultOTP) {
-            otpData = { id: 'default', phone: e164 };
-        } else {
-            const { data, error: otpError } = await supabase
-                .from('otps')
-                .select('*')
-                .in('phone', phoneVariants.length > 0 ? phoneVariants : [e164])
-                .eq('otp_code', otpCode)
-                .eq('is_verified', false)
-                .gt('expires_at', new Date().toISOString())
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .single();
+        // Only a real, unexpired OTP from the otps table is accepted.
+        const { data: otpRow, error: otpError } = await supabase
+            .from('otps')
+            .select('*')
+            .in('phone', phoneVariants.length > 0 ? phoneVariants : [e164])
+            .eq('otp_code', otpCode)
+            .eq('is_verified', false)
+            .gt('expires_at', new Date().toISOString())
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single();
 
-            if (otpError || !data) {
-                return { success: false, message: 'Invalid or expired OTP' };
-            }
-            otpData = data;
+        if (otpError || !otpRow) {
+            return { success: false, message: 'Invalid or expired OTP' };
         }
+        const otpData: any = otpRow;
 
         // Check if user exists across phone format variants (+234..., 0..., 234..., +2340...)
         const { data: matchedUsers, error: userError } = await supabase
@@ -214,10 +233,8 @@ export class AuthService {
             .select('*')
             .in('phone', phoneVariants);
 
-        // Mark OTP as verified (only for real OTPs)
-        if (otpData.id !== 'default') {
-            await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
-        }
+        // Mark OTP as used so it cannot be replayed
+        await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
 
         const registrationToken = jwt.sign(
             { phone, isRegistration: true },
@@ -304,6 +321,10 @@ export class AuthService {
                 registrationToken,
                 data: userData
             };
+        }
+
+        if (userData.is_suspended) {
+            return { success: false, message: 'This account has been suspended. Contact support for help.' };
         }
 
         // Calculate all active roles
@@ -1020,27 +1041,19 @@ export class AuthService {
         addStore?: boolean,
     ): Promise<{ success: boolean; message: string; data?: any; token?: string; isNewUser?: boolean; registrationToken?: string }> {
         const normalizedEmail = String(email || '').trim().toLowerCase();
-        const isDefaultOTP = otpCode === '123456';
-        let otpData: any = null;
+        const { data: otpData, error: otpError } = await supabase
+            .from('otps')
+            .select('*')
+            .ilike('email', normalizedEmail)
+            .eq('otp_code', otpCode)
+            .eq('is_verified', false)
+            .gt('expires_at', new Date().toISOString())
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single();
 
-        if (isDefaultOTP) {
-            otpData = { id: 'default', email: normalizedEmail };
-        } else {
-            const { data, error: otpError } = await supabase
-                .from('otps')
-                .select('*')
-                .ilike('email', normalizedEmail)
-                .eq('otp_code', otpCode)
-                .eq('is_verified', false)
-                .gt('expires_at', new Date().toISOString())
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .single();
-
-            if (otpError || !data) {
-                return { success: false, message: 'Invalid or expired OTP' };
-            }
-            otpData = data;
+        if (otpError || !otpData) {
+            return { success: false, message: 'Invalid or expired OTP' };
         }
 
         const { data: matchedUsers, error: userError } = await supabase
@@ -1048,9 +1061,7 @@ export class AuthService {
             .select('*')
             .ilike('email', normalizedEmail);
 
-        if (otpData.id !== 'default') {
-            await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
-        }
+        await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
 
         if (userError) {
             console.error('Error fetching user by email:', userError);
@@ -1177,27 +1188,19 @@ export class AuthService {
     ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const { e164 } = normalizePhoneForTermii(phone);
         const phoneVariants = getPhoneVariants(e164);
-        const isDefaultOTP = otpCode === '123456';
-        let otpData: any = null;
+        const { data: otpData, error: otpError } = await supabase
+            .from('otps')
+            .select('*')
+            .in('phone', phoneVariants.length > 0 ? phoneVariants : [e164])
+            .eq('otp_code', otpCode)
+            .eq('is_verified', false)
+            .gt('expires_at', new Date().toISOString())
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single();
 
-        if (isDefaultOTP) {
-            otpData = { id: 'default', phone: e164 };
-        } else {
-            const { data, error: otpError } = await supabase
-                .from('otps')
-                .select('*')
-                .in('phone', phoneVariants.length > 0 ? phoneVariants : [e164])
-                .eq('otp_code', otpCode)
-                .eq('is_verified', false)
-                .gt('expires_at', new Date().toISOString())
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .single();
-
-            if (otpError || !data) {
-                return { success: false, message: 'Invalid or expired OTP' };
-            }
-            otpData = data;
+        if (otpError || !otpData) {
+            return { success: false, message: 'Invalid or expired OTP' };
         }
 
         const { data: existingOwners } = await supabase
@@ -1210,9 +1213,7 @@ export class AuthService {
             return { success: false, message: 'This phone number is already linked to another Sendo account.' };
         }
 
-        if (otpData.id !== 'default') {
-            await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
-        }
+        await supabase.from('otps').update({ is_verified: true }).eq('id', otpData.id);
 
         const { data: updatedUser, error: updateError } = await supabase
             .from('users')
@@ -1304,28 +1305,22 @@ export class AuthService {
     }
 
     async verifyEmailOTP(email: string, otpCode: string, userId?: string): Promise<{ success: boolean; message: string }> {
-        const isDefaultOTP = otpCode === '123456';
-        let otpData: any = null;
+        // Only a real, unexpired OTP from the otps table is accepted.
+        const { data: otpRow, error: otpError } = await supabase
+            .from('otps')
+            .select('*')
+            .eq('email', email)
+            .eq('otp_code', otpCode)
+            .eq('is_verified', false)
+            .gt('expires_at', new Date().toISOString())
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single();
 
-        if (isDefaultOTP) {
-            otpData = { id: 'default', email };
-        } else {
-            const { data, error: otpError } = await supabase
-                .from('otps')
-                .select('*')
-                .eq('email', email)
-                .eq('otp_code', otpCode)
-                .eq('is_verified', false)
-                .gt('expires_at', new Date().toISOString())
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .single();
-
-            if (otpError || !data) {
-                return { success: false, message: 'Invalid or expired OTP' };
-            }
-            otpData = data;
+        if (otpError || !otpRow) {
+            return { success: false, message: 'Invalid or expired OTP' };
         }
+        const otpData: any = otpRow;
 
         // Mark OTP as verified
         if (otpData.id !== 'default') {
@@ -1362,7 +1357,8 @@ export class AuthService {
         email: string,
         password: string,
         meta?: ClientRequestMeta,
-    ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
+        deviceToken?: string,
+    ): Promise<{ success: boolean; message: string; data?: any; token?: string; mfaRequired?: boolean; challengeId?: string }> {
         const { data: user, error } = await supabase
             .from('users')
             .select('*')
@@ -1383,6 +1379,18 @@ export class AuthService {
             return { success: false, message: 'Invalid email or password' };
         }
 
+        // New device: prove email ownership before issuing a session. Trusted devices skip this step.
+        if (!(await this.isTrustedAdminDevice(user.id, deviceToken))) {
+            return this.startAdminDeviceChallenge(user, meta);
+        }
+
+        return this.issueAdminSession(user, meta);
+    }
+
+    private async issueAdminSession(
+        user: any,
+        meta?: ClientRequestMeta,
+    ): Promise<{ success: boolean; message: string; data?: any; token?: string }> {
         const isSuperAdmin = Boolean(user.is_super_admin);
         const roles = ['admin'];
         if (isSuperAdmin) roles.push('super_admin');
@@ -1404,6 +1412,20 @@ export class AuthService {
         const primaryRole = isSuperAdmin ? 'super_admin' : 'admin';
         const sessionId = randomUUID();
         const loginAt = new Date().toISOString();
+
+        // The session must exist on the server before a token is handed out; the token is useless without it.
+        const created = await createAdminSession({
+            id: sessionId,
+            userId: user.id,
+            expiresAt: new Date(Date.now() + ADMIN_SESSION_TTL_MS),
+            device: meta?.device ?? null,
+            userAgent: meta?.userAgent ?? null,
+            ip: meta?.ip ?? null,
+        });
+        if (!created.ok) {
+            console.error('[ADMIN SESSION] Could not record session:', created.message);
+            return { success: false, message: 'Could not start your session. Please try again.' };
+        }
 
         const token = jwt.sign(
             {
@@ -1452,12 +1474,161 @@ export class AuthService {
         };
     }
 
+    /** Emails a one-time code for a sign-in from a device that is not trusted yet. No session is issued here. */
+    private async startAdminDeviceChallenge(
+        user: any,
+        meta?: ClientRequestMeta,
+    ): Promise<{ success: boolean; message: string; mfaRequired?: boolean; challengeId?: string }> {
+        const challengeId = randomUUID();
+        const code = randomInt(100000, 1000000).toString();
+
+        const { error } = await supabase.from('admin_login_challenges').insert([
+            {
+                id: challengeId,
+                user_id: user.id,
+                code_hash: hashAdminCode(challengeId, code),
+                expires_at: new Date(Date.now() + ADMIN_CODE_TTL_MS).toISOString(),
+                ip: meta?.ip || null,
+                user_agent: meta?.userAgent || null,
+            },
+        ]);
+        if (error) {
+            console.error('[ADMIN MFA] Could not create sign-in challenge:', error.message);
+            return { success: false, message: 'Could not start sign-in verification. Please try again.' };
+        }
+
+        const sent = await emailService.sendEmail(
+            user.email,
+            'Sendo Admin Sign-in Code',
+            `
+            <p>Your Sendo admin sign-in code is:</p>
+            <h1 style="color: #D32F2F; font-size: 32px; letter-spacing: 5px; margin: 20px 0;">${code}</h1>
+            <p>This code expires in 10 minutes. If you did not try to sign in, change your password and ignore this email.</p>
+        `,
+            { via: 'resend' },
+        );
+        if (!sent?.success) {
+            // Log the provider's reason so it can be found in Render logs; keep the reply generic.
+            console.error('[ADMIN MFA] Sign-in code email failed:', sent?.message);
+            return {
+                success: false,
+                message: 'Could not send the sign-in code. Check the admin email settings, then try again.',
+            };
+        }
+
+        return {
+            success: true,
+            message: 'Enter the 6-digit code we emailed you.',
+            mfaRequired: true,
+            challengeId,
+        };
+    }
+
+    /** Checks the emailed code. On success issues the session and, if asked, a 30-day trusted-device token. */
+    async verifyAdminDevice(
+        challengeId: string,
+        code: string,
+        trustDevice: boolean,
+        meta?: ClientRequestMeta,
+    ): Promise<{ success: boolean; message: string; data?: any; token?: string; deviceToken?: string }> {
+        const invalid = { success: false, message: 'Invalid or expired code. Sign in again.' };
+        if (!challengeId || !code) {
+            return { success: false, message: 'Challenge and code are required' };
+        }
+
+        const { data: challenge } = await supabase
+            .from('admin_login_challenges')
+            .select('*')
+            .eq('id', challengeId)
+            .maybeSingle();
+        if (
+            !challenge ||
+            challenge.consumed_at ||
+            new Date(challenge.expires_at).getTime() < Date.now() ||
+            challenge.attempts >= ADMIN_CODE_MAX_ATTEMPTS
+        ) {
+            return invalid;
+        }
+
+        // Count the attempt before checking the code, so guessing is capped per challenge.
+        await supabase
+            .from('admin_login_challenges')
+            .update({ attempts: challenge.attempts + 1 })
+            .eq('id', challenge.id);
+
+        if (!safeHexEqual(hashAdminCode(challenge.id, String(code).trim()), challenge.code_hash)) {
+            return invalid;
+        }
+
+        await supabase
+            .from('admin_login_challenges')
+            .update({ consumed_at: new Date().toISOString() })
+            .eq('id', challenge.id);
+
+        const { data: user } = await supabase
+            .from('users')
+            .select('*')
+            .eq('id', challenge.user_id)
+            .eq('is_admin', true)
+            .maybeSingle();
+        if (!user) return invalid;
+
+        let deviceToken: string | undefined;
+        if (trustDevice) {
+            const candidate = randomBytes(32).toString('hex');
+            const { error: trustErr } = await supabase.from('admin_trusted_devices').insert([
+                {
+                    user_id: user.id,
+                    token_hash: hashSecret(candidate),
+                    label: meta?.device || null,
+                    ip: meta?.ip || null,
+                    user_agent: meta?.userAgent || null,
+                    last_used_at: new Date().toISOString(),
+                    expires_at: new Date(Date.now() + TRUSTED_DEVICE_TTL_MS).toISOString(),
+                },
+            ]);
+            if (trustErr) {
+                // The sign-in still succeeds; the device just isn't remembered.
+                console.error('[ADMIN MFA] Could not store trusted device:', trustErr.message);
+            } else {
+                deviceToken = candidate;
+            }
+        }
+
+        const session = await this.issueAdminSession(user, meta);
+        return { ...session, deviceToken };
+    }
+
+    private async isTrustedAdminDevice(userId: string, token?: string): Promise<boolean> {
+        if (!token || typeof token !== 'string' || token.length < 32) return false;
+
+        const { data } = await supabase
+            .from('admin_trusted_devices')
+            .select('id')
+            .eq('user_id', userId)
+            .eq('token_hash', hashSecret(token))
+            .is('revoked_at', null)
+            .gt('expires_at', new Date().toISOString())
+            .maybeSingle();
+        if (!data) return false;
+
+        await supabase
+            .from('admin_trusted_devices')
+            .update({ last_used_at: new Date().toISOString() })
+            .eq('id', data.id);
+        return true;
+    }
+
     async adminLogout(
         user: { id?: string; email?: string | null; sessionId?: string; loginAt?: string; iat?: number },
         meta?: ClientRequestMeta,
     ): Promise<{ success: boolean; message: string }> {
         if (!user?.id) {
             return { success: false, message: 'Unauthorized' };
+        }
+
+        if (user.sessionId) {
+            await revokeAdminSession(String(user.sessionId), { reason: 'Signed out', revokedBy: user.id });
         }
 
         const logoutAt = new Date();
@@ -1507,6 +1678,7 @@ export class AuthService {
         const roles = ['admin'];
         if (isSuperAdmin) roles.push('super_admin');
         const primaryRole = isSuperAdmin ? 'super_admin' : 'admin';
+        const access = await getAdminAccess(userId).catch(() => null);
 
         return {
             success: true,
@@ -1520,6 +1692,8 @@ export class AuthService {
                 role: primaryRole,
                 roles,
                 is_super_admin: isSuperAdmin,
+                admin_role: access?.role ?? null,
+                permissions: access ? Array.from(access.permissions) : [],
                 created_at: user.created_at,
             },
         };
@@ -1563,7 +1737,8 @@ export class AuthService {
     async changeAdminPassword(
         userId: string,
         currentPassword: string,
-        newPassword: string
+        newPassword: string,
+        currentSessionId?: string,
     ): Promise<{ success: boolean; message: string }> {
         if (!currentPassword || !newPassword) {
             return { success: false, message: 'Current and new password are required' };
@@ -1601,10 +1776,25 @@ export class AuthService {
             return { success: false, message: updateError.message || 'Failed to update password' };
         }
 
+        // Every other signed-in browser must sign in again with the new password. This one stays signed in.
+        await revokeAdminSessions(userId, {
+            exceptSessionId: currentSessionId,
+            reason: 'Password changed',
+            revokedBy: userId,
+        });
+
         return { success: true, message: 'Password updated' };
     }
 
-    async requestAdminPasswordReset(email: string): Promise<{ success: boolean; message: string }> {
+    /**
+     * Emails an admin a password reset link. The public forgot-password route keeps the reply generic so it
+     * cannot be used to find out which emails exist. A signed-in super admin triggering a reset for an employee
+     * passes `reportDelivery` so a failed send is shown instead of silently ignored.
+     */
+    async requestAdminPasswordReset(
+        email: string,
+        options?: { reportDelivery?: boolean },
+    ): Promise<{ success: boolean; message: string }> {
         const normalized = (email || '').trim().toLowerCase();
         if (!normalized) return { success: false, message: 'Email is required' };
 
@@ -1620,16 +1810,27 @@ export class AuthService {
             return { success: true, message: 'If that email exists, reset instructions were sent' };
         }
 
-        const token = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+        // Unpredictable token. Only its hash is stored, so a database read cannot be used to reset a password.
+        const token = randomBytes(32).toString('hex');
         const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
-        await supabase.from('otps').insert([
+
+        // Retire any reset links that were issued earlier and never used.
+        await supabase.from('otps').update({ is_verified: true }).eq('email', normalized).eq('is_verified', false);
+
+        const { error: tokenError } = await supabase.from('otps').insert([
             {
                 email: normalized,
-                otp_code: token,
+                otp_code: hashSecret(token),
                 expires_at: expiresAt.toISOString(),
                 is_verified: false,
             },
         ]);
+        if (tokenError) {
+            console.error('[ADMIN RESET] Could not store reset token:', tokenError.message);
+            return options?.reportDelivery
+                ? { success: false, message: 'Could not start the password reset. Please try again.' }
+                : { success: true, message: 'If that email exists, reset instructions were sent' };
+        }
 
         const adminAppUrl = process.env.ADMIN_APP_URL || process.env.FRONTEND_URL || 'http://localhost:3000';
         const link = `${adminAppUrl.replace(/\/$/, '')}/reset-password?token=${encodeURIComponent(token)}&email=${encodeURIComponent(normalized)}`;
@@ -1657,7 +1858,17 @@ export class AuthService {
             .replace(/\{\{expiry_minutes\}\}/g, '30')
             .replace(/\n/g, '<br/>');
 
-        await emailService.sendEmail(normalized, subject, html);
+        // via: 'resend' keeps the link out of Termii, which would send its own code instead of this link.
+        const sent = await emailService.sendEmail(normalized, subject, html, { via: 'resend' });
+        if (!sent?.success) {
+            console.error('[ADMIN RESET] Reset email failed:', sent?.message);
+            if (options?.reportDelivery) {
+                return {
+                    success: false,
+                    message: 'Could not send the reset email. Check the admin email settings, then try again.',
+                };
+            }
+        }
         return { success: true, message: 'If that email exists, reset instructions were sent' };
     }
 
@@ -1676,7 +1887,7 @@ export class AuthService {
             .from('otps')
             .select('*')
             .eq('email', normalized)
-            .eq('otp_code', token)
+            .eq('otp_code', hashSecret(String(token)))
             .eq('is_verified', false)
             .order('created_at', { ascending: false })
             .limit(1)
@@ -1703,6 +1914,18 @@ export class AuthService {
         if (updateError) return { success: false, message: updateError.message };
 
         await supabase.from('otps').update({ is_verified: true }).eq('id', otp.id);
+
+        // A reset means the old password may have been compromised, so trusted devices must prove themselves again.
+        const { error: revokeError } = await supabase
+            .from('admin_trusted_devices')
+            .update({ revoked_at: new Date().toISOString() })
+            .eq('user_id', user.id)
+            .is('revoked_at', null);
+        if (revokeError) {
+            console.error('[ADMIN RESET] Could not revoke trusted devices:', revokeError.message);
+        }
+        await revokeAdminSessions(user.id, { reason: 'Password reset' });
+
         return { success: true, message: 'Password has been reset. You can sign in now.' };
     }
 

@@ -4,6 +4,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { SocketService } from '../notifications/socket.service';
 import { UtilityService } from '../utility/utility.service';
 import { locationService } from './location.service';
+import { recordLedgerEntry } from '../admin/ledger.service';
 
 const utilityService = new UtilityService();
 
@@ -12,6 +13,7 @@ export type SettlementStage =
     | 'delivery'
     | 'customer_confirm'
     | 'admin_force'
+    | 'admin_deliver'
     | 'auto_sweep';
 
 export type PartySettlementResult = {
@@ -277,6 +279,69 @@ export class OrderSettlementService {
         return { settled: true, alreadySettled: false, amount: courierPayout };
     }
 
+    /**
+     * Mirror a completed settlement into the append-only ledger and stamp the per-order breakdown.
+     * Best-effort: never throws, because the money has already moved.
+     * Platform commission = delivery fee minus the courier payout (merchants currently keep 100% of their items).
+     */
+    private async recordSettlementInLedger(
+        orderId: string,
+        order: any,
+        merchant: PartySettlementResult,
+        courier: PartySettlementResult,
+    ): Promise<void> {
+        try {
+            if (merchant.settled && order.merchant_id) {
+                await recordLedgerEntry({
+                    entryType: 'order_settlement',
+                    partyType: 'merchant',
+                    partyId: order.merchant_id,
+                    direction: 'credit',
+                    amount: merchant.amount,
+                    orderId,
+                    reference: `order:${orderId}:merchant`,
+                    description: 'Item sales credited on delivery',
+                });
+            }
+            if (courier.settled && order.courier_id) {
+                await recordLedgerEntry({
+                    entryType: 'order_settlement',
+                    partyType: 'courier',
+                    partyId: order.courier_id,
+                    direction: 'credit',
+                    amount: courier.amount,
+                    orderId,
+                    reference: `order:${orderId}:courier`,
+                    description: 'Delivery earning credited',
+                });
+            }
+
+            const deliveryFee = Number(order.delivery_fee || 0);
+            const courierPayout = courier.amount || this.computeCourierPayout(order);
+            const commission = Math.round(Math.max(0, deliveryFee - courierPayout) * 100) / 100;
+            if (order.courier_id && commission > 0) {
+                if (courier.settled) {
+                    await recordLedgerEntry({
+                        entryType: 'platform_commission',
+                        partyType: 'platform',
+                        direction: 'credit',
+                        amount: commission,
+                        orderId,
+                        reference: `order:${orderId}:platform`,
+                        description: 'Delivery fee kept by Sendo after the courier share',
+                    });
+                }
+                await supabase
+                    .from('orders')
+                    .update({ platform_commission: commission, tax_amount: 0 })
+                    .eq('id', orderId)
+                    .is('platform_commission', null);
+            }
+        } catch (e: any) {
+            console.warn('[OrderSettlementService] Ledger write skipped:', e?.message || e);
+        }
+    }
+
     async settleOrder(
         orderId: string,
         options?: { stage?: SettlementStage; order?: any },
@@ -301,6 +366,8 @@ export class OrderSettlementService {
         const courier = order.courier_id
             ? await this.settleCourierForOrder(orderId, order)
             : { settled: false, alreadySettled: false, amount: 0 };
+
+        await this.recordSettlementInLedger(orderId, order, merchant, courier);
 
         // Stamp settled_at best-effort
         try {

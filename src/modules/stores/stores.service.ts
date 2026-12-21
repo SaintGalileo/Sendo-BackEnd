@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { supabase } from '../../config/supabase';
 import { isMerchantAvailable } from '../../common/utils/helpers';
+import { assertStorePublic } from '../../common/utils/merchantVisibility';
 import {
     DEFAULT_MAX_MARKET_RADIUS_KM,
     DEFAULT_MERCHANT_DELIVERY_RADIUS_KM,
@@ -280,7 +281,7 @@ export class StoresService {
         let query = supabase
             .from('merchants')
             .select('*', { count: 'exact' })
-            .or('verification_status.eq.verified,verified.eq.true')
+            .eq('verification_status', 'verified')
             .not('status', 'in', '("suspended","banned","deleted","rejected")');
 
         if (filters.type) {
@@ -412,7 +413,7 @@ export class StoresService {
             let query = supabase
                 .from('merchants')
                 .select('*')
-                .or('verification_status.eq.verified,verified.eq.true')
+                .eq('verification_status', 'verified')
                 .not('status', 'in', '("suspended","banned","deleted","rejected")');
 
             if (type) {
@@ -508,7 +509,7 @@ export class StoresService {
 
         if (error) throw new Error(error.message);
 
-        const isVerified = data?.verification_status === 'verified' || data?.verified === true;
+        const isVerified = data?.verification_status === 'verified';
         if (!data || !isVerified) {
             throw new Error('Store is not verified or currently unavailable.');
         }
@@ -523,6 +524,7 @@ export class StoresService {
     }
 
     async getStoreMenu(storeId: string) {
+        await assertStorePublic(storeId);
         const [{ data: categories, error: catErr }, { data: allProducts, error: prodErr }] =
             await Promise.all([
                 supabase
@@ -565,6 +567,7 @@ export class StoresService {
     }
 
     async getStoreCategories(storeId: string) {
+        await assertStorePublic(storeId);
         const { data, error } = await supabase
             .from('categories')
             .select('*')
@@ -575,6 +578,7 @@ export class StoresService {
     }
 
     async getStoreProducts(storeId: string, pagination: any) {
+        await assertStorePublic(storeId);
         const from = pagination.offset;
         const to = from + pagination.limit - 1;
 

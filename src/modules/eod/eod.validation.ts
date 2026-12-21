@@ -16,7 +16,9 @@ import {
   MAX_DAILY_ISSUES_TEXT,
   MAX_REPORT_RANGE_DAYS,
   MAX_WEEKLY_COUNT,
+  MIN_WEEKLY_REFLECTION_CHARS,
   NONE_TEXT,
+  EMPLOYEE_PRIORITY_STATUSES,
   PRIORITY_STATUSES,
   PULSE_ROLES,
   TASK_STATUSES,
@@ -28,15 +30,25 @@ const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 const calendarDate = Joi.string()
   .trim()
-  .custom((value: string, helpers) => (isCalendarDate(value) ? value : helpers.error('any.invalid')), 'calendar date');
+  .custom((value: string, helpers) => (isCalendarDate(value) ? value : helpers.error('date.calendar')), 'calendar date')
+  .messages({
+    'date.calendar': 'Enter a valid calendar date (YYYY-MM-DD).',
+  });
 
-const reportingDate = calendarDate.custom((value: string, helpers) =>
-  isReportingDay(value) ? value : helpers.error('any.invalid'),
-);
+const reportingDate = calendarDate
+  .custom((value: string, helpers) =>
+    isReportingDay(value) ? value : helpers.error('date.reportingDay'),
+  )
+  .messages({
+    'date.reportingDay':
+      'Sunday is for the weekly report, not a daily pulse. Open Weekly Report, or pick Monday to Saturday.',
+  });
 
-const weekStartDate = calendarDate.custom((value: string, helpers) =>
-  isMonday(value) ? value : helpers.error('any.invalid'),
-);
+const weekStartDate = calendarDate
+  .custom((value: string, helpers) => (isMonday(value) ? value : helpers.error('date.weekStart')), 'week start')
+  .messages({
+    'date.weekStart': 'A week must start on a Monday (YYYY-MM-DD).',
+  });
 
 const dailyCount = Joi.number().integer().min(0).max(MAX_COUNT).strict();
 const weeklyCount = Joi.number().integer().min(0).max(MAX_WEEKLY_COUNT).strict();
@@ -48,15 +60,25 @@ const dailyText = (max: number) => Joi.string().trim().max(max).empty('').defaul
 
 export const cityAdminPulseSchema = Joi.object({
   merchants_contacted: dailyCount.required(),
-  merchants_signed_up: dailyCount.required(),
   couriers_contacted: dailyCount.required(),
-  couriers_recruited: dailyCount.required(),
+  /** Selected verified merchants; count is derived from the array length. */
+  merchant_signed_up_ids: Joi.array().items(guid).unique().max(MAX_COUNT).required(),
+  courier_recruited_ids: Joi.array().items(guid).unique().max(MAX_COUNT).required(),
+  /** Optional client-supplied counts; overwritten from the ID arrays. */
+  merchants_signed_up: dailyCount.optional(),
+  couriers_recruited: dailyCount.optional(),
   issues_faced: dailyText(MAX_DAILY_ISSUES_TEXT),
-});
+  // gm_note is set only via PATCH .../gm-note (not on full pulse upsert).
+}).custom((value) => ({
+  ...value,
+  merchants_signed_up: value.merchant_signed_up_ids.length,
+  couriers_recruited: value.courier_recruited_ids.length,
+}));
 
 export const engineerPulseSchema = Joi.object({
   worked_on: requiredText(MAX_DAILY_ENGINEER_TEXT).required(),
   challenges: dailyText(MAX_DAILY_ENGINEER_TEXT),
+  // gm_note is set only via PATCH .../gm-note.
 });
 
 const BLOCKED_NEEDS_REASON = 'A blocked task needs a one-line reason.';
@@ -84,31 +106,109 @@ const weeklyIssueSchema = Joi.object({
   recurring: Joi.boolean().strict().default(false),
 });
 
+const socialLink = Joi.string()
+  .trim()
+  .uri({ scheme: ['http', 'https'] })
+  .max(500)
+  .messages({
+    'string.uri': 'Each social media link must be a valid http or https URL.',
+  });
+
+const submittedReflection = Joi.string()
+  .trim()
+  .min(MIN_WEEKLY_REFLECTION_CHARS)
+  .max(4000)
+  .required()
+  .messages({
+    'string.min': `Write at least ${MIN_WEEKLY_REFLECTION_CHARS} characters so the report is useful.`,
+    'string.empty': `Write at least ${MIN_WEEKLY_REFLECTION_CHARS} characters so the report is useful.`,
+    'any.required': `Write at least ${MIN_WEEKLY_REFLECTION_CHARS} characters so the report is useful.`,
+  });
+
+const sundayExtras = optionalText(4000);
+
 export const cityAdminWeeklySchema = Joi.object({
   version: Joi.number().integer().min(1).strict(),
   status: Joi.string().valid(...WEEKLY_STATUSES).default('draft'),
-  instagram_post_count: weeklyCount.empty('').allow(null).default(null),
-  instagram_links: Joi.array()
-    .items(Joi.string().trim().uri({ scheme: ['http', 'https'] }).max(500))
-    .max(50)
-    .default([]),
-  // Issues faced this week. `recurring` marks an issue that was already flagged earlier in the week.
+  social_media_post_count: Joi.when('status', {
+    is: 'submitted',
+    then: weeklyCount.required().messages({
+      'any.required': 'Enter how many social media posts you made (0 is fine).',
+    }),
+    otherwise: weeklyCount.empty('').allow(null).default(null),
+  }),
+  social_media_links: Joi.array().items(socialLink).max(50).default([]),
   weekly_issues: Joi.array().items(weeklyIssueSchema).max(30).default([]),
-  what_i_tried: optionalText(4000),
-  what_worked: optionalText(4000),
-  what_did_not_work: optionalText(4000),
-  slowed_progress: optionalText(4000),
-  // Targets and priorities for the new week.
-  next_week_priorities: optionalText(4000),
+  what_i_tried: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  what_worked: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  what_did_not_work: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  slowed_progress: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  next_week_priorities: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  sunday_extras: sundayExtras,
+  // gm_note is set only via PATCH .../gm-note.
+}).custom((value, helpers) => {
+  const count = value.social_media_post_count;
+  const links = Array.isArray(value.social_media_links) ? value.social_media_links : [];
+  if (count === null || count === undefined) {
+    if (links.length > 0) {
+      return helpers.message({
+        custom: 'Enter the social media post count before adding links, or clear the links.',
+      });
+    }
+    return value;
+  }
+  if (links.length !== count) {
+    return helpers.message({
+      custom: `Add exactly ${count} social media link${count === 1 ? '' : 's'} — one valid URL per post.`,
+    });
+  }
+  return value;
 });
 
 export const engineerWeeklySchema = Joi.object({
   version: Joi.number().integer().min(1).strict(),
   status: Joi.string().valid(...WEEKLY_STATUSES).default('draft'),
-  task_status: Joi.array().items(taskStatusSchema).max(50).default([]),
-  outstanding_work: optionalText(4000),
-  blockers: optionalText(4000),
-  next_week_priorities: optionalText(4000),
+  task_status: Joi.when('status', {
+    is: 'submitted',
+    then: Joi.array()
+      .items(taskStatusSchema)
+      .min(1)
+      .max(50)
+      .required()
+      .messages({
+        'array.min': 'Add at least one task for this week before submitting.',
+        'any.required': 'Add at least one task for this week before submitting.',
+      }),
+    otherwise: Joi.array().items(taskStatusSchema).max(50).default([]),
+  }),
+  next_week_priorities: Joi.when('status', {
+    is: 'submitted',
+    then: submittedReflection,
+    otherwise: optionalText(4000),
+  }),
+  sunday_extras: sundayExtras,
+  // gm_note is set only via PATCH .../gm-note.
+  // outstanding_work / blockers are legacy — not accepted on write (avoids nulling history).
 });
 
 export const priorityCreateSchema = Joi.object({
@@ -143,7 +243,12 @@ export const priorityRankSchema = Joi.object({
 });
 
 export const priorityStatusSchema = Joi.object({
-  status: Joi.string().valid(...PRIORITY_STATUSES).required(),
+  status: Joi.string().valid(...EMPLOYEE_PRIORITY_STATUSES).required(),
+  miss_reason: Joi.string().trim().max(2000).when('status', {
+    is: 'not_achieved',
+    then: Joi.string().trim().min(3).max(2000).required(),
+    otherwise: Joi.any().strip(),
+  }),
 });
 
 export const rosterUpsertSchema = Joi.object({
@@ -174,6 +279,20 @@ export const filterQuerySchema = Joi.object({
   role: Joi.string().valid(...PULSE_ROLES),
   format: Joi.string().valid('csv', 'pdf'),
   dataset: Joi.string().valid('daily', 'weekly'),
+}).unknown(false);
+
+export const leaderboardQuerySchema = Joi.object({
+  period: Joi.string().valid('week', 'month', 'quarter', 'year', 'all').default('week'),
+}).unknown(false);
+
+/** MD-only: actionable private note on an existing pulse or weekly report. */
+export const gmNoteSchema = Joi.object({
+  gm_note: optionalText(2000).required(),
+}).unknown(false);
+
+/** MD-only: why this pulse/weekly is being backfilled or edited (audit trail). */
+export const gmEditReasonSchema = Joi.object({
+  edit_reason: requiredText(2000).required(),
 }).unknown(false);
 
 export const exportQuerySchema = filterQuerySchema.keys({

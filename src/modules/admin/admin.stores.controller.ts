@@ -28,6 +28,12 @@ export class AdminStoresController {
         return res.json(result);
     }
 
+    async getStoreFinance(req: Request, res: Response) {
+        const result = await service.getStoreFinance(req.params.id as string);
+        if (!result.success) return res.status(result.message === 'Store not found' ? 404 : 500).json(result);
+        return res.json(result);
+    }
+
     async updateStoreStatus(req: AuthRequest, res: Response) {
         const { status, reason, rejection_reason, force } = req.body || {};
         if (!status) return res.status(400).json({ success: false, message: 'Status is required' });
@@ -105,6 +111,12 @@ export class AdminStoresController {
                 delivery_radius: body.delivery_radius,
                 preparation_time: body.preparation_time,
                 delivery_fee: body.delivery_fee,
+                area: body.area,
+                service_areas: body.service_areas,
+                categories: body.categories,
+                fulfillment_modes: body.fulfillment_modes,
+                secondary_phone: body.secondary_phone,
+                timezone: body.timezone,
             },
             { actor: audit.actor, reason: audit.reason },
         );
@@ -114,6 +126,45 @@ export class AdminStoresController {
     async bulkCreateStores(req: Request, res: Response) {
         const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
         const result = await service.bulkCreateStores(rows);
+        return res.status(result.success ? 200 : 400).json(result);
+    }
+
+    async resolveStorePayoutAccount(req: Request, res: Response) {
+        const { account_number, bank_code } = req.body || {};
+        if (!account_number || !bank_code) {
+            return res.status(400).json({ success: false, message: 'account_number and bank_code are required' });
+        }
+        const result = await service.resolveStorePayoutAccount(
+            String(account_number),
+            String(bank_code),
+        );
+        return res.status(result.success ? 200 : 400).json(result);
+    }
+
+    async setStorePayoutBank(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const body = req.body || {};
+        const result = await service.setStorePayoutBank(
+            req.params.id as string,
+            {
+                bankName: String(body.bank_name || body.bankName || ''),
+                bankCode: String(body.bank_code || body.bankCode || ''),
+                accountNumber: String(body.account_number || body.accountNumber || ''),
+                accountName: String(body.account_name || body.accountName || ''),
+            },
+            { actor: audit.actor, reason: audit.reason },
+        );
+        return res.status(result.success ? 200 : 400).json(result);
+    }
+
+    async refreshStoreVirtualAccount(req: AuthRequest, res: Response) {
+        const audit = requireCudAudit(req.user, req.body);
+        if (!audit.ok) return res.status(audit.status).json({ success: false, message: audit.message });
+        const result = await service.refreshStoreVirtualAccount(req.params.id as string, {
+            actor: audit.actor,
+            reason: audit.reason,
+        });
         return res.status(result.success ? 200 : 400).json(result);
     }
 }

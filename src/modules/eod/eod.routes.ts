@@ -1,5 +1,5 @@
 /**
- * EOD Pulse and GM reporting routes. Mounted at /eod behind authMiddleware and
+ * EOD Pulse and MD reporting routes. Mounted at /eod behind authMiddleware and
  * roleMiddleware(['admin', 'super_admin']) in src/routes/index.ts.
  *
  * Identity always comes from the verified session (req.user.id). Bodies and queries that try to
@@ -23,6 +23,9 @@ import {
   engineerPulseSchema,
   engineerWeeklySchema,
   exportQuerySchema,
+  gmEditReasonSchema,
+  gmNoteSchema,
+  leaderboardQuerySchema,
   guidParam,
   parseReportFilters,
   priorityCreateSchema,
@@ -34,8 +37,9 @@ import {
   validateWith,
   weekStartParam,
 } from './eod.validation';
+import { listReportEdits, logReportEdit } from './services/reportEditAudit.service';
 import { loadRosterMember } from './services/gmEdit.service';
-import { lagosDateOf } from './lagosTime';
+import { lagosDateOf, saturdayOf } from './lagosTime';
 import { sinceLaunchWindow, computeCoverage, priorityTiming } from './coverage';
 import {
   assertReportingDateAllowed,
@@ -43,18 +47,33 @@ import {
   EngineerPulseValues,
   getPulseForUser,
   listOwnPulses,
+  listPulsesForUser,
   pulseDateProblem,
+  setPulseGmNote,
   upsertOwnPulse,
+  withPulseAuditName,
+  withPulseAuditNames,
 } from './services/dailyPulse.service';
+import {
+  assertVerifiedSignupIds,
+  listVerifiedCouriersForPicker,
+  listVerifiedMerchantsForPicker,
+  parseIdsQuery,
+  resolveCouriersByIds,
+  resolveMerchantsByIds,
+} from './services/eodPickers.service';
 import {
   assertWeekAllowed,
   buildOwnWeeklyView,
   weekProblem,
   getWeeklyReportForUser,
   saveOwnWeeklyReport,
+  setWeeklyGmNote,
+  withWeeklyAuditNames,
 } from './services/weeklyReport.service';
 import {
   createPriority,
+  deletePriority,
   listMyPublishedPriorities,
   listPriorityEvents,
   listPrioritiesForGm,
@@ -70,6 +89,8 @@ import {
   RosterInput,
   upsertRosterMember,
 } from './services/gmReporting.service';
+import { loadLeaderboard } from './services/leaderboard.service';
+import type { LeaderboardPeriod } from './leaderboard';
 import { buildExportTable } from './export/dataset';
 import { toCsv } from './export/csv';
 import { renderPdf } from './export/pdf';
@@ -95,6 +116,18 @@ function teamOf(res: Response): TeamMemberRecord {
 function paramOf(req: Request, name: string): string {
   const value = req.params[name];
   return typeof value === 'string' ? value : '';
+}
+
+/** Peel the required MD audit reason off a body so pulse/weekly schemas stay unknown(false). */
+function takeGmEditReason(body: unknown): { ok: true; reason: string; rest: unknown } | { ok: false; errors: string[] } {
+  const record =
+    body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+  const reasonResult = validateWith<{ edit_reason: string }>(gmEditReasonSchema, {
+    edit_reason: record.edit_reason,
+  });
+  if (!reasonResult.ok) return { ok: false, errors: reasonResult.errors };
+  const { edit_reason: _ignored, ...rest } = record;
+  return { ok: true, reason: reasonResult.value.edit_reason, rest };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -135,6 +168,101 @@ eodRouter.get(
 );
 
 // ---------------------------------------------------------------------------------------------
+// Verified merchant / courier pickers for City Admin signup fields
+// ---------------------------------------------------------------------------------------------
+
+eodRouter.get(
+  '/pickers/merchants',
+  requireTeamMember,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const team = teamOf(res);
+    const ids = parseIdsQuery(req.query.ids);
+    if (ids.length) {
+      const rows = await resolveMerchantsByIds(ctx.client, ids);
+      return res.json({ success: true, data: rows });
+    }
+    const createdOn = validateWith<string>(reportingDateParam, String(req.query.date ?? ''));
+    if (!createdOn.ok) return invalid(res, createdOn.errors);
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const city =
+      typeof req.query.city === 'string' && req.query.city.trim()
+        ? req.query.city.trim()
+        : team.city;
+    const rows = await listVerifiedMerchantsForPicker(ctx.client, {
+      createdOn: createdOn.value,
+      city,
+      search,
+    });
+    res.json({ success: true, data: rows });
+  }),
+);
+
+eodRouter.get(
+  '/pickers/couriers',
+  requireTeamMember,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const ids = parseIdsQuery(req.query.ids);
+    if (ids.length) {
+      const rows = await resolveCouriersByIds(ctx.client, ids);
+      return res.json({ success: true, data: rows });
+    }
+    const createdOn = validateWith<string>(reportingDateParam, String(req.query.date ?? ''));
+    if (!createdOn.ok) return invalid(res, createdOn.errors);
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const rows = await listVerifiedCouriersForPicker(ctx.client, {
+      createdOn: createdOn.value,
+      search,
+    });
+    res.json({ success: true, data: rows });
+  }),
+);
+
+// Also available to MD/readers when editing someone else's pulse.
+eodRouter.get(
+  '/gm/pickers/merchants',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const ids = parseIdsQuery(req.query.ids);
+    if (ids.length) {
+      const rows = await resolveMerchantsByIds(ctx.client, ids);
+      return res.json({ success: true, data: rows });
+    }
+    const createdOn = validateWith<string>(reportingDateParam, String(req.query.date ?? ''));
+    if (!createdOn.ok) return invalid(res, createdOn.errors);
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const city = typeof req.query.city === 'string' ? req.query.city : undefined;
+    const rows = await listVerifiedMerchantsForPicker(ctx.client, {
+      createdOn: createdOn.value,
+      city,
+      search,
+    });
+    res.json({ success: true, data: rows });
+  }),
+);
+
+eodRouter.get(
+  '/gm/pickers/couriers',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const ids = parseIdsQuery(req.query.ids);
+    if (ids.length) {
+      const rows = await resolveCouriersByIds(ctx.client, ids);
+      return res.json({ success: true, data: rows });
+    }
+    const createdOn = validateWith<string>(reportingDateParam, String(req.query.date ?? ''));
+    if (!createdOn.ok) return invalid(res, createdOn.errors);
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const rows = await listVerifiedCouriersForPicker(ctx.client, {
+      createdOn: createdOn.value,
+      search,
+    });
+    res.json({ success: true, data: rows });
+  }),
+);
+
+// ---------------------------------------------------------------------------------------------
 // Daily pulses (City Admins and Engineer)
 // ---------------------------------------------------------------------------------------------
 
@@ -148,7 +276,7 @@ eodRouter.get(
     if (!parsed.ok) return invalid(res, parsed.errors);
 
     const { from, to } = parsed.value;
-    const pulses = await listOwnPulses(ctx.client, from, to);
+    const pulses = await withPulseAuditNames(ctx.client, await listOwnPulses(ctx.client, from, to));
     res.json({
       success: true,
       data: {
@@ -178,7 +306,7 @@ eodRouter.get(
     if (!date.ok) return invalid(res, date.errors);
 
     const now = new Date();
-    const pulse = await getPulseForUser(ctx.client, ctx.userId, date.value);
+    const pulse = await withPulseAuditName(ctx.client, await getPulseForUser(ctx.client, ctx.userId, date.value));
     res.json({
       success: true,
       data: {
@@ -208,11 +336,23 @@ eodRouter.put(
 
     const now = new Date();
     assertReportingDateAllowed(date.value, now);
-    const pulse = await upsertOwnPulse(ctx.client, {
-      userId: ctx.userId,
-      reportDate: date.value,
-      values: body.value,
-    });
+    if (team.pulse_role === 'city_admin') {
+      const cityValues = body.value as CityAdminPulseValues;
+      await assertVerifiedSignupIds(ctx.client, {
+        merchantIds: cityValues.merchant_signed_up_ids,
+        courierIds: cityValues.courier_recruited_ids,
+        createdOn: date.value,
+        city: team.city,
+      });
+    }
+    const pulse = await withPulseAuditName(
+      ctx.client,
+      await upsertOwnPulse(ctx.client, {
+        userId: ctx.userId,
+        reportDate: date.value,
+        values: body.value,
+      }),
+    );
     res.json({ success: true, data: pulse });
   }),
 );
@@ -291,16 +431,31 @@ eodRouter.patch(
     const ctx = getEod(res);
     const id = validateWith<string>(guidParam, paramOf(req, 'id'));
     if (!id.ok) return invalid(res, id.errors);
-    const body = validateWith<{ status: 'not_started' | 'in_progress' | 'done' }>(priorityStatusSchema, req.body);
+    const body = validateWith<{ status: 'not_started' | 'in_progress' | 'pending_review' | 'not_achieved'; miss_reason?: string }>(
+      priorityStatusSchema,
+      req.body,
+    );
     if (!body.ok) return invalid(res, body.errors);
 
-    const updated = await updateOwnPriorityStatus(ctx.client, id.value, body.value.status);
+    const updated = await updateOwnPriorityStatus(ctx.client, id.value, body.value.status, body.value.miss_reason);
     res.json({ success: true, data: updated });
   }),
 );
 
+// Scores only. The SQL function checks MD, reader, or active roster, and returns counts with no notes.
+eodRouter.get(
+  '/leaderboard',
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const parsed = validateWith<{ period: LeaderboardPeriod }>(leaderboardQuerySchema, req.query);
+    if (!parsed.ok) return invalid(res, parsed.errors);
+    const board = await loadLeaderboard(ctx.client, parsed.value.period, new Date());
+    res.json({ success: true, data: board });
+  }),
+);
+
 // ---------------------------------------------------------------------------------------------
-// Super-admin read access (GM, Engineer, CEO, CTO). Writes below add requireGm on top of this.
+// Super-admin read access (MD, Engineer, CEO, CTO). Writes below add requireGm on top of this.
 // ---------------------------------------------------------------------------------------------
 
 eodRouter.use('/gm', requireEodReader);
@@ -428,6 +583,18 @@ eodRouter.patch(
   }),
 );
 
+eodRouter.delete(
+  '/gm/priorities/:id',
+  requireGm,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const id = validateWith<string>(guidParam, paramOf(req, 'id'));
+    if (!id.ok) return invalid(res, id.errors);
+    await deletePriority(ctx.client, id.value);
+    res.json({ success: true, data: { id: id.value } });
+  }),
+);
+
 eodRouter.get(
   '/gm/priorities/:id/events',
   handle(async (req, res) => {
@@ -457,7 +624,7 @@ eodRouter.get(
     const stem = `sendo-eod-${table.dataset}-${parsed.value.from}-to-${parsed.value.to}`;
 
     // Audit line without personal data: who exported what, for which range and how many rows.
-    console.info('[eod] GM export', {
+    console.info('[eod] MD export', {
       userId: ctx.userId,
       dataset: table.dataset,
       format,
@@ -480,8 +647,8 @@ eodRouter.get(
   }),
 );
 // ---------------------------------------------------------------------------------------------
-// GM: view and correct any roster member's employee report (migration 0009). Reads need super-admin
-// access; writes need the GM. The database enforces both, and the floor and window rules are checked here too.
+// MD: view and correct any roster member's employee report (migration 0009). Reads need super-admin
+// access; writes need the MD. The database enforces both, and the floor and window rules are checked here too.
 // ---------------------------------------------------------------------------------------------
 
 eodRouter.get(
@@ -496,7 +663,12 @@ eodRouter.get(
     const member = await loadRosterMember(ctx.client, userId.value);
     if (!member) throw new EodHttpError(404, 'That person is not on the EOD roster.');
     const now = new Date();
-    const pulse = await getPulseForUser(ctx.client, userId.value, date.value);
+    const pulse = await withPulseAuditName(ctx.client, await getPulseForUser(ctx.client, userId.value, date.value));
+    const editEvents = await listReportEdits(ctx.client, {
+      kind: 'daily_pulse',
+      subjectUserId: userId.value,
+      reportKey: date.value,
+    });
     res.json({
       success: true,
       data: {
@@ -504,6 +676,7 @@ eodRouter.get(
         reportDate: date.value,
         pulse,
         editableReason: pulseDateProblem(date.value, now, { gm: true }),
+        editEvents,
       },
     });
   }),
@@ -518,19 +691,68 @@ eodRouter.put(
     if (!userId.ok) return invalid(res, userId.errors);
     const date = validateWith<string>(reportingDateParam, paramOf(req, 'date'));
     if (!date.ok) return invalid(res, date.errors);
+    const reasoned = takeGmEditReason(req.body);
+    if (!reasoned.ok) return invalid(res, reasoned.errors);
 
     const member = await loadRosterMember(ctx.client, userId.value);
     if (!member || !member.active) throw new EodHttpError(404, 'That person is not an active EOD team member.');
     const schema = member.pulse_role === 'city_admin' ? cityAdminPulseSchema : engineerPulseSchema;
-    const body = validateWith<CityAdminPulseValues | EngineerPulseValues>(schema, req.body);
+    const body = validateWith<CityAdminPulseValues | EngineerPulseValues>(schema, reasoned.rest);
     if (!body.ok) return invalid(res, body.errors);
 
     assertReportingDateAllowed(date.value, new Date(), { gm: true });
-    const pulse = await upsertOwnPulse(ctx.client, {
-      userId: userId.value,
-      reportDate: date.value,
-      values: body.value,
+    if (member.pulse_role === 'city_admin') {
+      const cityValues = body.value as CityAdminPulseValues;
+      await assertVerifiedSignupIds(ctx.client, {
+        merchantIds: cityValues.merchant_signed_up_ids,
+        courierIds: cityValues.courier_recruited_ids,
+        createdOn: date.value,
+        city: member.city,
+      });
+    }
+    const existing = await getPulseForUser(ctx.client, userId.value, date.value);
+    const pulse = await withPulseAuditName(
+      ctx.client,
+      await upsertOwnPulse(ctx.client, {
+        userId: userId.value,
+        reportDate: date.value,
+        values: body.value,
+      }),
+    );
+    await logReportEdit(ctx.client, {
+      kind: 'daily_pulse',
+      subjectUserId: userId.value,
+      reportKey: date.value,
+      action: existing ? 'update' : 'create',
+      reason: reasoned.reason,
+      actorUserId: ctx.userId,
     });
+    res.json({ success: true, data: pulse });
+  }),
+);
+
+eodRouter.patch(
+  '/gm/people/:userId/pulses/:date/gm-note',
+  requireGm,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
+    if (!userId.ok) return invalid(res, userId.errors);
+    const date = validateWith<string>(reportingDateParam, paramOf(req, 'date'));
+    if (!date.ok) return invalid(res, date.errors);
+    const body = validateWith<{ gm_note: string | null }>(gmNoteSchema, req.body);
+    if (!body.ok) return invalid(res, body.errors);
+
+    const member = await loadRosterMember(ctx.client, userId.value);
+    if (!member) throw new EodHttpError(404, 'That person is not on the EOD roster.');
+    const pulse = await withPulseAuditName(
+      ctx.client,
+      await setPulseGmNote(ctx.client, {
+        userId: userId.value,
+        reportDate: date.value,
+        gmNote: body.value.gm_note,
+      }),
+    );
     res.json({ success: true, data: pulse });
   }),
 );
@@ -546,16 +768,53 @@ eodRouter.get(
 
     const member = await loadRosterMember(ctx.client, userId.value);
     if (!member) throw new EodHttpError(404, 'That person is not on the EOD roster.');
-    const report = await getWeeklyReportForUser(ctx.client, userId.value, week.value);
+    const reportRaw = await getWeeklyReportForUser(ctx.client, userId.value, week.value);
+    const report = reportRaw ? (await withWeeklyAuditNames(ctx.client, [reportRaw]))[0] ?? reportRaw : null;
+    const weekEnd = saturdayOf(week.value);
+    const dailyEntries = await withPulseAuditNames(
+      ctx.client,
+      await listPulsesForUser(ctx.client, userId.value, week.value, weekEnd),
+    );
+    const editEvents = await listReportEdits(ctx.client, {
+      kind: 'weekly_report',
+      subjectUserId: userId.value,
+      reportKey: week.value,
+    });
     res.json({
       success: true,
       data: {
         member,
         weekStart: week.value,
         report,
+        dailyEntries,
         editableReason: weekProblem(week.value, new Date(), { gm: true }),
+        editEvents,
       },
     });
+  }),
+);
+
+eodRouter.patch(
+  '/gm/people/:userId/weekly/:weekStart/gm-note',
+  requireGm,
+  handle(async (req, res) => {
+    const ctx = getEod(res);
+    const userId = validateWith<string>(guidParam, paramOf(req, 'userId'));
+    if (!userId.ok) return invalid(res, userId.errors);
+    const week = validateWith<string>(weekStartParam, paramOf(req, 'weekStart'));
+    if (!week.ok) return invalid(res, week.errors);
+    const body = validateWith<{ gm_note: string | null }>(gmNoteSchema, req.body);
+    if (!body.ok) return invalid(res, body.errors);
+
+    const member = await loadRosterMember(ctx.client, userId.value);
+    if (!member) throw new EodHttpError(404, 'That person is not on the EOD roster.');
+    const reportRaw = await setWeeklyGmNote(ctx.client, {
+      userId: userId.value,
+      weekStart: week.value,
+      gmNote: body.value.gm_note,
+    });
+    const report = (await withWeeklyAuditNames(ctx.client, [reportRaw]))[0] ?? reportRaw;
+    res.json({ success: true, data: report });
   }),
 );
 
@@ -568,23 +827,34 @@ eodRouter.put(
     if (!userId.ok) return invalid(res, userId.errors);
     const week = validateWith<string>(weekStartParam, paramOf(req, 'weekStart'));
     if (!week.ok) return invalid(res, week.errors);
+    const reasoned = takeGmEditReason(req.body);
+    if (!reasoned.ok) return invalid(res, reasoned.errors);
 
     const member = await loadRosterMember(ctx.client, userId.value);
     if (!member || !member.active) throw new EodHttpError(404, 'That person is not an active EOD team member.');
     const schema = member.pulse_role === 'city_admin' ? cityAdminWeeklySchema : engineerWeeklySchema;
     const body = validateWith<Record<string, unknown> & { version?: number; status: 'draft' | 'submitted' }>(
       schema,
-      req.body,
+      reasoned.rest,
     );
     if (!body.ok) return invalid(res, body.errors);
 
     assertWeekAllowed(week.value, new Date(), { gm: true });
+    const existing = await getWeeklyReportForUser(ctx.client, userId.value, week.value);
     const { version, ...fields } = body.value;
     const report = await saveOwnWeeklyReport(ctx.client, {
       userId: userId.value,
       weekStart: week.value,
       fields,
       expectedVersion: version,
+    });
+    await logReportEdit(ctx.client, {
+      kind: 'weekly_report',
+      subjectUserId: userId.value,
+      reportKey: week.value,
+      action: existing ? 'update' : 'create',
+      reason: reasoned.reason,
+      actorUserId: ctx.userId,
     });
     res.json({ success: true, data: report });
   }),

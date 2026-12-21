@@ -55,7 +55,23 @@ export function toEodError(err: unknown): EodHttpError {
     return new EodHttpError(422, message);
   }
   if (code === '23503') {
-    return new EodHttpError(422, 'That person does not have a Sendo admin account yet. Create the account first.');
+    // Prefer the constraint name when present — audit FKs are not "missing admin account".
+    if (/eod_report_edit_events/i.test(message)) {
+      return new EodHttpError(
+        422,
+        'Could not save the edit reason for this report. Refresh and try again, or contact support if it keeps failing.',
+      );
+    }
+    if (/team_members/i.test(message) || /is_admin|admin account/i.test(message)) {
+      return new EodHttpError(
+        422,
+        'That person does not have a Sendo admin account yet. Create the account first.',
+      );
+    }
+    return new EodHttpError(
+      422,
+      'A related record is missing (foreign key). Check the person, signups, or linked accounts and try again.',
+    );
   }
   if (code === '23505') {
     return new EodHttpError(409, 'A record already exists for this date or week. Reload and try again.');

@@ -1,5 +1,5 @@
 /**
- * GM edits to a roster member's employee reports. The GM's client is user-scoped, so the database
+ * MD edits to a roster member's employee reports. The MD's client is user-scoped, so the database
  * decides what she may write (migration 0009). This module only resolves the roster entry, which
  * decides the form shape (City Admin or Engineer) and the protected attribution.
  */

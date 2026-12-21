@@ -9,13 +9,23 @@ export class EmailService {
     private static fromEmail = process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM || 'Sendo <onboarding@sendo.express>';
     private static termiiUrl = 'https://api.ng.termii.com/api/email/otp/send';
 
-    async sendEmail(email: string, title: string, content: string): Promise<{ success: boolean; message: string }> {
+    /**
+     * `via: 'resend'` skips Termii. Use it when the email carries a code that the server generated and stores
+     * (for example admin sign-in codes); Termii would send its own code, which would never match.
+     */
+    async sendEmail(
+        email: string,
+        title: string,
+        content: string,
+        options?: { via?: 'auto' | 'resend' },
+    ): Promise<{ success: boolean; message: string }> {
         // If it's an OTP (contains a 6-digit code in the content or title), and Termii is configured, use Termii
         const otpMatch = content.match(/\b\d{6}\b/);
         const termiiApiKey = process.env.TERMII_API_KEY;
         const termiiConfigId = process.env.TERMII_EMAIL_CONFIG_ID;
+        const allowTermii = options?.via !== 'resend';
 
-        if (termiiApiKey && termiiConfigId && (otpMatch || title.toLowerCase().includes('verification') || title.toLowerCase().includes('otp'))) {
+        if (allowTermii && termiiApiKey && termiiConfigId && (otpMatch || title.toLowerCase().includes('verification') || title.toLowerCase().includes('otp'))) {
             try {
                 const otpCode = otpMatch ? otpMatch[0] : '';
                 console.log(`[EMAIL] Attempting to send OTP via Termii to ${email}...`);

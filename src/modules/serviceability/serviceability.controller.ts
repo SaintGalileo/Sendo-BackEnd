@@ -31,4 +31,13 @@ export class ServiceabilityController {
             return sendResponse(res, 500, false, error.message || 'Serviceability check failed');
         }
     }
+
+    async locations(_req: Request, res: Response) {
+        try {
+            const result = await serviceabilityService.listLocations();
+            return sendResponse(res, 200, true, 'Service locations fetched', result);
+        } catch (error: any) {
+            return sendResponse(res, 500, false, error.message || 'Failed to load service locations');
+        }
+    }
 }

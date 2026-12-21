@@ -99,12 +99,12 @@ export function lagosInstant(date: string, time: string): Date {
   return new Date(`${date}T${time}:00+01:00`);
 }
 
-/** When a daily pulse for `date` becomes due (8:00 PM Lagos on that day). */
+/** When a daily pulse for `date` is due (9:00 PM Lagos on that day). */
 export function pulseDueAt(date: string): Date {
   return lagosInstant(date, PULSE_DUE_TIME);
 }
 
-/** When the weekly report for `weekStart` becomes due (Sunday 8:00 PM Lagos). */
+/** When the weekly report for `weekStart` is due (Sunday 9:00 PM Lagos). */
 export function weeklyDueAt(weekStart: string): Date {
   return lagosInstant(sundayOf(weekStart), WEEKLY_DUE_TIME);
 }

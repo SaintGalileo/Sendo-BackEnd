@@ -16,6 +16,9 @@ import {
 } from '../orders/location.service';
 import { orderSettlementService } from '../orders/settlement.service';
 import { haversineDistanceKm } from '../../common/utils/geo.util';
+import { assertCanRequestWithdrawal, sumPendingWithdrawals, spendableBalance } from '../../common/utils/withdrawalHold';
+import { listWithdrawalSlotRows, pendingDebitAdjustmentTotal } from '../payments/withdrawalHolds';
+import { LAGOS_TIMEZONE } from '../../common/utils/lagosTime';
 
 type DeliveryBucket = 'ongoing' | 'completed' | 'cancelled';
 type CourierDeliveryOrder = Record<string, any>;
@@ -31,7 +34,10 @@ type CachedOrderPricing = {
     totalDistanceKm: number;
 };
 
-export const MAX_ACTIVE_COURIER_ORDERS = 3;
+import { MAX_ACTIVE_COURIER_ORDERS } from '../../common/constants/dispatch';
+import { courierAssignmentBlockedMessage } from '../../common/utils/courierStatus';
+import { bankChangeService } from '../admin/bankChange.service';
+export { MAX_ACTIVE_COURIER_ORDERS };
 
 const acceptedOrderPayoutCache = new Map<string, CachedOrderPricing>();
 
@@ -235,8 +241,35 @@ export class CourierService {
         };
     }
 
-    async updateProfile(userId: string, updateData: any) {
+    /** The courier row plus the account details that live on `users`, flattened for the app. */
+    async getProfileWithUser(userId: string) {
         const profile = await this.getProfile(userId);
+        const { data } = await supabase
+            .from('couriers')
+            .select('*, user:users!couriers_user_id_fkey(first_name, last_name, phone, email, avatar_url)')
+            .eq('id', profile.id)
+            .maybeSingle();
+
+        const row: any = data ?? profile;
+        const user = row.user ?? null;
+        return {
+            ...row,
+            first_name: user?.first_name ?? null,
+            last_name: user?.last_name ?? null,
+            phone: user?.phone ?? null,
+            email: user?.email ?? null,
+            avatar_url: row.avatar_url ?? user?.avatar_url ?? null,
+        };
+    }
+
+    async updateProfile(userId: string, rawUpdate: any) {
+        const profile = await this.getProfile(userId);
+        // The profile response carries joined account fields. They are not courier columns, so drop them
+        // if an app sends the whole object back, along with identifiers that must never change.
+        const updateData = { ...(rawUpdate || {}) };
+        for (const key of ['user', 'first_name', 'last_name', 'phone', 'email', 'id', 'user_id', 'created_at']) {
+            delete updateData[key];
+        }
         const { data, error } = await supabase
             .from('couriers')
             .update(updateData)
@@ -473,6 +506,10 @@ export class CourierService {
 
     async acceptOrder(userId: string, orderId: string, coords?: { lat?: unknown; lng?: unknown }) {
         const profile = await this.getProfile(userId);
+        const blocked = courierAssignmentBlockedMessage(
+            (profile as any).verification_status ?? (profile as any).status,
+        );
+        if (blocked) throw new Error(blocked);
         const activeCount = await this.getActiveOrderCount(profile.id);
         if (activeCount >= MAX_ACTIVE_COURIER_ORDERS) {
             throw new Error(
@@ -850,39 +887,31 @@ export class CourierService {
 
         const totalEarned = (data || []).reduce((sum, earn) => sum + Number(earn.amount || 0), 0);
         const netEarnings = Number(totalEarned.toFixed(2));
-        const platformChargeRate = 0.1;
-        const platformCharge = Number((netEarnings * platformChargeRate).toFixed(2));
-        const grossProfit = Number((netEarnings - platformCharge).toFixed(2));
+        // courier_earnings rows are already the courier's share after Sendo's delivery cut
+        // (courier_commission_percent), so no second platform charge comes off the balance.
+        const platformChargeRate = 0;
+        const platformCharge = 0;
+        const grossProfit = netEarnings;
 
-        // Compute today's earnings in Africa/Lagos (WAT, UTC+1)
         const lagosNow = new Date(Date.now() + 60 * 60 * 1000);
         const todayKey = lagosNow.toISOString().slice(0, 10);
         const todayNet = (data || []).reduce((sum, earn) => {
             if (!earn?.created_at) return sum;
             const earnLagos = new Date(new Date(earn.created_at).getTime() + 60 * 60 * 1000);
             if (Number.isNaN(earnLagos.getTime())) return sum;
-            return earnLagos.toISOString().slice(0, 10) === todayKey
-                ? sum + Number(earn.amount || 0)
-                : sum;
+            return earnLagos.toISOString().slice(0, 10) === todayKey ? sum + Number(earn.amount || 0) : sum;
         }, 0);
-        const todayEarnings = Number((todayNet * (1 - platformChargeRate)).toFixed(2));
         const todayNetEarnings = Number(todayNet.toFixed(2));
+        const todayEarnings = todayNetEarnings;
 
-        let totalWithdrawn = 0;
-        try {
-            const { data: withdrawals, error: wErr } = await supabase
-                .from('courier_withdrawal_requests')
-                .select('amount, status')
-                .eq('courier_id', profile.id)
-                .in('status', ['approved', 'paid']);
-            if (!wErr && Array.isArray(withdrawals)) {
-                totalWithdrawn = withdrawals.reduce((sum, w) => sum + Number(w.amount || 0), 0);
-            }
-        } catch {
-            // Table may not exist yet before migration
-        }
-
-        const currentBalance = Math.max(0, Number((grossProfit - totalWithdrawn).toFixed(2)));
+        const rows = await listWithdrawalSlotRows('courier_withdrawal_requests', 'courier_id', profile.id);
+        const totalWithdrawn = rows
+            .filter((row) => ['approved', 'paid'].includes(String(row.status || '').toLowerCase()))
+            .reduce((sum, row) => sum + Number(row.amount || 0), 0);
+        const stored = Math.max(0, Number((totalEarned - totalWithdrawn).toFixed(2)));
+        const pendingWithdrawals = sumPendingWithdrawals(rows);
+        const pendingDebits = await pendingDebitAdjustmentTotal('courier', profile.id);
+        const currentBalance = spendableBalance(stored, pendingWithdrawals, pendingDebits);
         return {
             totalEarned: netEarnings,
             netEarnings,
@@ -891,9 +920,30 @@ export class CourierService {
             platformChargeRate,
             platformCharge,
             grossProfit,
-            totalWithdrawn,
+            totalWithdrawn: Number(totalWithdrawn.toFixed(2)),
             currentBalance,
+            pendingWithdrawals,
+            storedBalance: stored,
         };
+    }
+
+    private async assertWithdrawalAllowed(userId: string, amount: number) {
+        const profile = await this.getProfile(userId);
+        const { data, error } = await supabase.from('courier_earnings').select('amount').eq('courier_id', profile.id);
+        if (error) throw new Error(error.message);
+        const totalEarned = (data || []).reduce((sum, earn) => sum + Number(earn.amount || 0), 0);
+        const rows = await listWithdrawalSlotRows('courier_withdrawal_requests', 'courier_id', profile.id);
+        const withdrawn = rows
+            .filter((row) => ['approved', 'paid'].includes(String(row.status || '').toLowerCase()))
+            .reduce((sum, row) => sum + Number(row.amount || 0), 0);
+        const pendingDebits = await pendingDebitAdjustmentTotal('courier', profile.id);
+        assertCanRequestWithdrawal({
+            amount,
+            storedBalance: Math.max(0, totalEarned - withdrawn),
+            rows,
+            pendingDebitAdjustments: pendingDebits,
+            timeZone: LAGOS_TIMEZONE,
+        });
     }
 
     async getEarningsHistory(userId: string, pagination: any) {
@@ -918,30 +968,28 @@ export class CourierService {
         details: { accountNumber: string; bankCode: string; bankName: string; accountName: string }
     ) {
         const profile = await this.getProfile(userId);
-        const updatePayload = {
-            account_number: details.accountNumber,
-            bank_code: details.bankCode,
-            bank_name: details.bankName,
-            account_name: details.accountName,
-            payout_account: {
-                account_number: details.accountNumber,
-                bank_code: details.bankCode,
-                bank_name: details.bankName,
-                account_name: details.accountName,
-            },
+        const current = {
+            bank_name: profile?.bank_name ?? profile?.payout_account?.bank_name ?? null,
+            bank_code: profile?.bank_code ?? profile?.payout_account?.bank_code ?? null,
+            account_number: profile?.account_number ?? profile?.payout_account?.account_number ?? null,
+            account_name: profile?.account_name ?? profile?.payout_account?.account_name ?? null,
         };
 
-        const { data, error } = await supabase
-            .from('couriers')
-            .update(updatePayload)
-            .eq('id', profile.id)
-            .select()
-            .single();
+        // The first account is set straight away. Changing an existing one goes through review and a
+        // cooling-off period; until then payouts keep using the current account.
+        const outcome = await bankChangeService.submitPayoutAccount({
+            ownerType: 'courier',
+            ownerId: profile.id,
+            ownerLabel: [profile?.first_name, profile?.last_name].filter(Boolean).join(' ') || 'Courier',
+            requestedBy: userId,
+            current,
+            next: details,
+        });
 
+        const { data: fresh, error } = await supabase.from('couriers').select('*').eq('id', profile.id).single();
         if (error) throw new Error(error.message);
-        return data;
+        return { ...fresh, pending_bank_change: outcome.pending, bank_change_id: outcome.requestId ?? null };
     }
-
     async initiateWithdrawal(userId: string, amount: number) {
         const profile = await this.getProfile(userId);
         const accountNumber = profile?.account_number || profile?.payout_account?.account_number;
@@ -951,10 +999,7 @@ export class CourierService {
             throw new Error('No payout bank account configured. Please add your payout account first.');
         }
 
-        const earnings = await this.getEarnings(userId);
-        if (amount > earnings.currentBalance) {
-            throw new Error(`Insufficient balance. Available balance: ₦${earnings.currentBalance.toLocaleString()}`);
-        }
+        await this.assertWithdrawalAllowed(userId, amount);
 
         const { data: user } = await supabase
             .from('users')
@@ -1051,6 +1096,8 @@ export class CourierService {
             throw new Error('Invalid or expired verification OTP code. Please check and try again.');
         }
 
+        await this.assertWithdrawalAllowed(userId, amount);
+
         const accountNumber = profile?.account_number || profile?.payout_account?.account_number || '';
         const bankCode = profile?.bank_code || profile?.payout_account?.bank_code || '';
         const bankName = profile?.bank_name || profile?.payout_account?.bank_name || 'Bank';
@@ -1072,7 +1119,12 @@ export class CourierService {
             .select()
             .single();
 
-        if (error) throw new Error(error.message);
+        if (error) {
+            if (error.code === '23505') {
+                throw new Error('You already have a withdrawal waiting for approval. Wait until it is paid or rejected before requesting another.');
+            }
+            throw new Error(error.message);
+        }
 
         try {
             await supabase.from('otps').update({ is_verified: true }).eq('id', latestOtp.id);

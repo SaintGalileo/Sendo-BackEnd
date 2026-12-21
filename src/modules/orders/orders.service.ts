@@ -1,17 +1,11 @@
 import { supabase } from '../../config/supabase';
 import { OrderStatus } from '../../common/constants/orderStatus';
+import { getOrderAutoCancelMs } from '../../common/utils/appSettings';
 import { CartService } from '../cart/cart.service';
 import { WalletService } from '../payments/wallet.service';
 import { SocketService } from '../notifications/socket.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import {
-    BASE_BICYCLE_FEE,
-    BASE_DELIVERY_FEE,
-    DeliveryRideType,
-    locationService,
-    normalizeRideType,
-    parseLatLng,
-} from './location.service';
+import { DeliveryRideType, locationService, normalizeRideType, parseLatLng } from './location.service';
 import { MerchantEarningsService } from '../merchant/earnings.service';
 import { UtilityService } from '../utility/utility.service';
 import { SurgeService } from '../utility/surge.service';
@@ -113,14 +107,61 @@ export class OrdersService {
             .eq('id', entityId);
     }
 
-    async createOrder(userId: string, data: any) {
-        // Retrieve cart items
-        const cartItems = await cartService.getCart(userId);
+    private async cartItemsFromLineItems(
+        merchantId: string,
+        lineItems: Array<{ product_id: string; quantity: number; extras?: unknown[] }>,
+    ) {
+        if (!merchantId) throw new Error('merchant_id is required');
+        if (!lineItems?.length) throw new Error('At least one line item is required');
+
+        const ids = [...new Set(lineItems.map((l) => String(l.product_id)))];
+        const { data: products, error } = await supabase
+            .from('products')
+            .select('id, merchant_id, name, price, is_available')
+            .in('id', ids);
+
+        if (error) throw new Error(error.message);
+        const byId = new Map((products || []).map((p: any) => [String(p.id), p]));
+
+        return lineItems.map((line) => {
+            const product = byId.get(String(line.product_id));
+            if (!product) throw new Error(`Product not found: ${line.product_id}`);
+            if (String(product.merchant_id) !== String(merchantId)) {
+                throw new Error('All products must belong to the selected merchant');
+            }
+            if (product.is_available === false) {
+                throw new Error(`Product is unavailable: ${product.name || line.product_id}`);
+            }
+            const qty = Math.max(1, Number(line.quantity) || 1);
+            return {
+                product_id: product.id,
+                quantity: qty,
+                extras: line.extras || [],
+                product,
+            };
+        });
+    }
+
+    async createOrder(userId: string | null, data: any) {
+        const guestName = data.guestName != null ? String(data.guestName).trim() : '';
+        if (!userId && !guestName) {
+            throw new Error('Customer or guest name is required');
+        }
+        if (!userId && String(data.paymentMethod || '').toLowerCase() === 'wallet') {
+            throw new Error('Wallet payment requires an existing customer');
+        }
+        const explicitLines = Array.isArray(data.lineItems) ? data.lineItems : null;
+        if (!explicitLines && !userId) {
+            throw new Error('Guest orders require explicit line items');
+        }
+        const cartItems = explicitLines
+            ? await this.cartItemsFromLineItems(String(data.merchantId || ''), explicitLines)
+            : await cartService.getCart(userId!);
         if (!cartItems || cartItems.length === 0) {
-            throw new Error('Cart is empty');
+            throw new Error(explicitLines ? 'No line items' : 'Cart is empty');
         }
 
-        const merchantId = cartItems[0].product?.merchant_id;
+        const merchantId = explicitLines ? String(data.merchantId) : cartItems[0].product?.merchant_id;
         const fulfillmentType =
             String(data.fulfillmentType || data.fulfillment_type || 'delivery').toLowerCase() === 'pickup'
                 ? 'pickup'
@@ -138,13 +179,13 @@ export class OrdersService {
         if (merchantId) {
             const { data: merchant, error: merchantErr } = await supabase
                 .from('merchants')
-                .select('id, status, name, address, latitude, longitude, is_online, is_pickup_only, fulfillment_modes')
+                .select('id, status, verification_status, name, address, latitude, longitude, is_online, is_pickup_only, fulfillment_modes')
                 .eq('id', merchantId)
                 .single();
             if (merchantErr || !merchant) throw new Error('Merchant not found');
             merchantStore = merchant;
-            const st = String(merchant.status || '').toLowerCase();
-            if (st !== 'verified' && st !== 'active' && st !== 'approved') {
+            // Verification lives in verification_status; `status` also carries online state (open, busy...).
+            if (merchant.verification_status !== 'verified') {
                 throw new Error(
                     'This merchant is not verified yet and cannot receive orders. Please choose another store.',
                 );
@@ -206,8 +247,11 @@ export class OrdersService {
         let deliveryLng: number | null = merchantStore?.longitude != null ? Number(merchantStore.longitude) : null;
 
         if (fulfillmentType === 'delivery') {
-            if (!data.addressId) throw new Error('Delivery address is required');
+            const freeformAddress =
+                data.deliveryAddress != null ? String(data.deliveryAddress).trim() : '';
+            if (!data.addressId && !freeformAddress) throw new Error('Delivery address is required');
 
+            if (data.addressId) {
             const { data: address, error: addressError } = await supabase
                 .from('addresses')
                 .select('address, latitude, longitude')
@@ -225,7 +269,7 @@ export class OrdersService {
                 usedCachedQuote = true;
             } else {
                 if (quoteCacheKey) this.deliveryQuoteCache.delete(quoteCacheKey);
-                deliveryEstimate = await this.getDeliveryFeeEstimate(merchantId, data.addressId, userId, rideType);
+                deliveryEstimate = await this.getDeliveryFeeEstimate(merchantId, data.addressId, userId ?? undefined, rideType);
             }
 
             deliveryFee = deliveryEstimate.fee;
@@ -233,6 +277,36 @@ export class OrdersService {
             deliveryAddress = address.address;
             deliveryLat = address.latitude;
             deliveryLng = address.longitude;
+            } else {
+                deliveryAddress = freeformAddress;
+                if (data.delivery_lat != null) deliveryLat = Number(data.delivery_lat);
+                if (data.delivery_lng != null) deliveryLng = Number(data.delivery_lng);
+                if (data.deliveryFeeOverride != null && Number.isFinite(Number(data.deliveryFeeOverride))) {
+                    deliveryFee = Number(data.deliveryFeeOverride);
+                } else {
+                    const merchantPoint = parseLatLng(merchantStore?.latitude, merchantStore?.longitude);
+                    const customerPoint = parseLatLng(deliveryLat, deliveryLng);
+                    if (!merchantPoint || !customerPoint) {
+                        throw new Error('Delivery location coordinates are required to calculate the fee');
+                    }
+                    const trip = await locationService.calculateTwoLegTrip(null, merchantPoint, customerPoint, { rideType });
+                    deliveryFee = trip.fee;
+                    const rideQuote = { fee: trip.fee, estimated_courier_earning: trip.courierEarning };
+                    deliveryEstimate = {
+                        fee: trip.fee,
+                        currency: 'NGN',
+                        ride_type: rideType,
+                        rides: { bike: rideQuote, bicycle: rideQuote },
+                        base_fee: trip.fee,
+                        surge: { flat: 0, percent: 0, score: 0, reasons: [] },
+                        pickup_distance_km: trip.pickupDistanceKm,
+                        dropoff_distance_km: trip.dropoffDistanceKm,
+                        total_distance_km: trip.totalDistanceKm,
+                        estimated_courier_earning: trip.courierEarning,
+                        includes_courier_pickup_distance: Boolean(trip.includesPickupLeg),
+                    };
+                }
+            }
         }
 
         let totalAmount = subtotal + deliveryFee;
@@ -292,7 +366,8 @@ export class OrdersService {
 
         // 2. Create the order
         const orderPayload: any = {
-            consumer_id: userId,
+            consumer_id: userId || null,
+            guest_name: userId ? null : guestName,
             merchant_id: merchantId,
             address_id: addressId,
             delivery_address: deliveryAddress,
@@ -392,6 +467,7 @@ export class OrdersService {
 
         // 2. Debit wallet if applicable
         if (effectiveMethod === 'wallet') {
+            if (!userId) throw new Error('Wallet payment requires a customer account');
             await walletService.debit(userId, totalAmount, order.id);
         }
 
@@ -401,8 +477,10 @@ export class OrdersService {
 
         if (itemsError) throw new Error(itemsError.message);
 
-        // 4. Clear cart
-        await cartService.clearCart(userId);
+        // 4. Clear cart (consumer checkout only)
+        if (!explicitLines && userId) {
+            await cartService.clearCart(userId);
+        }
 
         let fullOrder = null;
         try {
@@ -441,8 +519,10 @@ export class OrdersService {
             console.error('[OrdersService] Failed to send push notification:', pushError.message);
         }
 
-        // 8. Auto-cancel if not accepted within 3 minutes (180,000 ms)
-        setTimeout(async () => {
+        // 8. Auto-cancel if not accepted in time. The window is the "cancel unaccepted orders after" business setting
+        // (3 minutes until an admin changes it); 0 switches automatic cancelling off.
+        const autoCancelMs = data.skipAutoCancel ? null : await getOrderAutoCancelMs();
+        if (autoCancelMs !== null) setTimeout(async () => {
             try {
                 // Check if order is still PENDING
                 const { data: currentOrder, error: fetchError } = await supabase
@@ -514,7 +594,7 @@ export class OrdersService {
             } catch (err) {
                 console.error('[OrdersService] Auto-cancel timeout error:', err);
             }
-        }, 3 * 60 * 1000);
+        }, autoCancelMs);
 
         return order;
     }
@@ -920,7 +1000,9 @@ export class OrdersService {
 
     async autoCancelStaleOrders(userId?: string) {
         try {
-            const threeMinutesAgo = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+            const autoCancelMs = await getOrderAutoCancelMs();
+            if (autoCancelMs === null) return;
+            const threeMinutesAgo = new Date(Date.now() - autoCancelMs).toISOString();
             let query = supabase
                 .from('orders')
                 .select('id, status, payment_status, total_price, consumer_id, merchant_id, notes')
@@ -1227,8 +1309,9 @@ export class OrdersService {
         const customerPoint = parseLatLng(address.latitude, address.longitude);
 
         if (!merchantPoint || !customerPoint) {
-            const bikeFee = BASE_DELIVERY_FEE;
-            const bicycleFee = BASE_BICYCLE_FEE;
+            await locationService.refreshPricing();
+            const bikeFee = locationService.calculateDeliveryFee(0, 'bike');
+            const bicycleFee = locationService.calculateDeliveryFee(0, 'bicycle');
             const selectedFee = rideType === 'bicycle' ? bicycleFee : bikeFee;
             return {
                 fee: selectedFee,

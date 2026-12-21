@@ -15,6 +15,7 @@ import {
   sundayOf,
   weeklyDueAt,
 } from '../lagosTime';
+import { loggedByName, resolveUserDisplayNames } from './auditNames.service';
 import { DailyPulse, listOwnPulses } from './dailyPulse.service';
 import { GmPriority, listMyPublishedPriorities } from './gmPriority.service';
 
@@ -28,8 +29,8 @@ export interface WeeklyReport {
   submitted_at: string | null;
   version: number;
   couriers_verified: number | null;
-  instagram_post_count: number | null;
-  instagram_links: string[];
+  social_media_post_count: number | null;
+  social_media_links: string[];
   slowed_progress: string | null;
   /** Retired in favour of the three fields below. Kept for history. */
   tried_worked_failed: string | null;
@@ -43,15 +44,33 @@ export interface WeeklyReport {
   outstanding_work: string | null;
   blockers: string | null;
   next_week_priorities: string | null;
+  /** Optional notes when work happened on Sunday (review day). */
+  sunday_extras: string | null;
+  gm_note?: string | null;
+  created_by?: string | null;
+  updated_by?: string | null;
   created_at: string;
   updated_at: string;
+  /** Present when created_by is someone other than the employee (usually the MD). */
+  logged_by_name?: string | null;
 }
 
 const WEEKLY_COLUMNS = '*';
 
+/** Drop undefined keys and legacy write fields so updates never wipe outstanding_work/blockers. */
+function stripUnsetWeeklyFields(fields: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined) continue;
+    if (key === 'outstanding_work' || key === 'blockers') continue;
+    next[key] = value;
+  }
+  return next;
+}
+
 /**
  * Returns the reason a week cannot be recorded, or null when it can. A roster member records only the
- * current week: once the week is over, only the GM can change it. The launch floor and the future-week
+ * current week: once the week is over, only the MD can change it. The launch floor and the future-week
  * rule apply to everyone. The database enforces the same rules.
  */
 export function weekProblem(weekStart: string, now: Date, options: { gm?: boolean } = {}): string | null {
@@ -59,12 +78,12 @@ export function weekProblem(weekStart: string, now: Date, options: { gm?: boolea
   if (sundayOf(weekStart) < EARLIEST_REPORT_DATE) return 'Reports can be recorded from 2 December 2026.';
   const currentMonday = mondayOf(lagosDateOf(now));
   if (weekStart > currentMonday) return 'You cannot submit a report for a future week.';
-  if (!options.gm && weekStart < currentMonday) return 'This week is over. Only the GM can change it.';
+  if (!options.gm && weekStart < currentMonday) return 'This week is over. Only the MD can change it.';
   return null;
 }
 
 /**
- * Throws when a week cannot be recorded. The GM may act on any week from the launch floor onwards,
+ * Throws when a week cannot be recorded. The MD may act on any week from the launch floor onwards,
  * but never on a future week. The database enforces the same rules.
  */
 export function assertWeekAllowed(weekStart: string, now: Date, options: { gm?: boolean } = {}): void {
@@ -72,7 +91,7 @@ export function assertWeekAllowed(weekStart: string, now: Date, options: { gm?: 
   if (problem) throw new EodHttpError(422, problem);
 }
 
-/** One user's report for one week. The explicit user filter matters for the GM, who can read every row. */
+/** One user's report for one week. The explicit user filter matters for the MD, who can read every row. */
 export async function getWeeklyReportForUser(
   client: SupabaseClient,
   userId: string,
@@ -86,6 +105,47 @@ export async function getWeeklyReportForUser(
     .maybeSingle();
   if (error) throw toEodError(error);
   return (data as WeeklyReport | null) ?? null;
+}
+
+/**
+ * MD-only note on an existing weekly report. Does not create the report — it must already be logged.
+ */
+export async function setWeeklyGmNote(
+  client: SupabaseClient,
+  args: { userId: string; weekStart: string; gmNote: string | null },
+): Promise<WeeklyReport> {
+  const { data, error } = await client
+    .from('weekly_reports')
+    .update({ gm_note: args.gmNote })
+    .eq('user_id', args.userId)
+    .eq('week_start_date', args.weekStart)
+    .select(WEEKLY_COLUMNS)
+    .maybeSingle();
+  if (error) throw toEodError(error);
+  if (!data) throw new EodHttpError(404, 'No weekly report is logged for that week yet.');
+  return data as WeeklyReport;
+}
+
+/** A submitted weekly report needs every published target marked done for review or not achieved. */
+async function assertWeeklyTargetsClosed(client: SupabaseClient, userId: string, weekStart: string): Promise<void> {
+  const { data, error } = await client
+    .from('gm_priorities')
+    .select('title, status, miss_reason')
+    .eq('assignee_user_id', userId)
+    .eq('week_start_date', weekStart)
+    .eq('is_published', true);
+  if (error) throw toEodError(error);
+  const open = ((data ?? []) as Array<{ title: string; status: string; miss_reason: string | null }>).filter((row) => {
+    if (row.status === 'pending_review' || row.status === 'done') return false;
+    if (row.status === 'not_achieved' && (row.miss_reason ?? '').trim().length >= 3) return false;
+    return true;
+  });
+  if (open.length === 0) return;
+  const titles = open.map((row) => row.title).join(', ');
+  throw new EodHttpError(
+    422,
+    `Before you submit, mark each target done for review or say why it could not be achieved: ${titles}.`,
+  );
 }
 
 /**
@@ -109,10 +169,15 @@ export async function saveOwnWeeklyReport(
     });
   }
 
+  const fields = stripUnsetWeeklyFields(args.fields);
+  if (fields.status === 'submitted') {
+    await assertWeeklyTargetsClosed(client, args.userId, args.weekStart);
+  }
+
   if (!existing) {
     const { data, error } = await client
       .from('weekly_reports')
-      .insert({ user_id: args.userId, week_start_date: args.weekStart, ...args.fields })
+      .insert({ user_id: args.userId, week_start_date: args.weekStart, ...fields })
       .select(WEEKLY_COLUMNS)
       .single();
     if (error) throw toEodError(error);
@@ -127,7 +192,7 @@ export async function saveOwnWeeklyReport(
 
   const { data, error } = await client
     .from('weekly_reports')
-    .update(args.fields)
+    .update(fields)
     .eq('id', existing.id)
     .eq('version', args.expectedVersion)
     .select(WEEKLY_COLUMNS)
@@ -139,7 +204,7 @@ export async function saveOwnWeeklyReport(
   return data as WeeklyReport;
 }
 
-/** Calls the narrow SECURITY DEFINER helper; it checks the caller's city or GM status itself. */
+/** Calls the narrow SECURITY DEFINER helper; it checks the caller's city or MD status itself. */
 export async function ordersCompletedForCity(
   client: SupabaseClient,
   city: string,
@@ -183,7 +248,7 @@ export interface WeeklyView {
   } | null;
   ordersCompleted: number | null;
   dailyEntries: DailyPulse[];
-  /** Targets the GM assigned and published to this person for this week. */
+  /** Targets the MD assigned and published to this person for this week. */
   targets: GmPriority[];
 }
 
@@ -234,9 +299,9 @@ export async function buildOwnWeeklyView(
         ? 'Submitted. You can still edit this report until the week closes.'
         : isCurrentWeek
           ? 'Review your week on Sunday. Daily totals are filled in automatically.'
-          : 'This week is closed. Only the GM can change it.',
+          : 'This week is closed. Only the MD can change it.',
     },
-    report,
+    report: report ? (await withWeeklyAuditNames(client, [report]))[0] ?? report : null,
     coverage: {
       days: coverage.days.map((d) => ({ date: d.date, status: d.status, late: d.late, submitted: byDate.get(d.date) ?? null })),
       expected: coverage.expected,
@@ -248,4 +313,19 @@ export async function buildOwnWeeklyView(
     dailyEntries: pulses,
     targets: allTargets.filter((t) => t.week_start_date === args.weekStart),
   };
+}
+
+export async function withWeeklyAuditNames(
+  client: SupabaseClient,
+  reports: WeeklyReport[],
+): Promise<WeeklyReport[]> {
+  if (!reports.length) return reports;
+  const names = await resolveUserDisplayNames(
+    client,
+    reports.map((r) => r.created_by),
+  );
+  return reports.map((r) => ({
+    ...r,
+    logged_by_name: loggedByName(r.created_by, r.user_id, names),
+  }));
 }
