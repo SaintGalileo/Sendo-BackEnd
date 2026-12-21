@@ -1,6 +1,5 @@
 export type PricingConfig = {
-    baseFee: number;
-    baseDistanceKm: number;
+    /** Fallback rate for a vehicle with no per-km charge of its own. */
     perKmCharge: number;
     minFee: number;
     maxFee: number | null;
@@ -10,16 +9,15 @@ export type PricingConfig = {
      * Flat ₦ for the courier→store leg on a dashboard POS order.
      * A POS order has no live location for the courier who will be assigned, so this is not
      * taken from GPS and is not added to customer-app delivery quotes.
+     * Fallback for a vehicle with no POS pickup fee of its own.
      */
     pickupLegFlatFee: number;
 };
 
-export type VehiclePricing = { name: string; baseFee: number; perKmCharge: number };
+export type VehiclePricing = { name: string; perKmCharge: number; posPickupFee: number | null };
 
-/** What the platform used before pricing became configurable. Also the fallback for any bad value. */
+/** Fallback for any missing or bad value. */
 export const DEFAULT_PRICING: PricingConfig = {
-    baseFee: 1000,
-    baseDistanceKm: 3,
     perKmCharge: 200,
     minFee: 0,
     maxFee: null,
@@ -40,14 +38,12 @@ function nonNegative(value: unknown): number | null {
 
 /**
  * Turns a `delivery_config` row into usable pricing. Any missing or nonsensical value
- * (zero base fee, negative rate, commission outside 1-100) falls back to the default,
+ * (zero per-km rate, commission outside 1-100) falls back to the default,
  * so a bad edit can never produce free or negative deliveries.
  */
 export function sanitizePricingConfig(row: Record<string, unknown> | null | undefined): PricingConfig {
     if (!row) return { ...DEFAULT_PRICING };
-    const baseFee = positive(row.base_fee) ?? DEFAULT_PRICING.baseFee;
-    const baseDistanceKm = positive(row.base_distance_km) ?? DEFAULT_PRICING.baseDistanceKm;
-    const perKmCharge = nonNegative(row.per_km_charge) ?? DEFAULT_PRICING.perKmCharge;
+    const perKmCharge = positive(row.per_km_charge) ?? DEFAULT_PRICING.perKmCharge;
     let minFee = nonNegative(row.min_delivery_fee) ?? 0;
     let maxFee = positive(row.max_delivery_fee);
     if (maxFee !== null && maxFee < minFee) {
@@ -61,23 +57,23 @@ export function sanitizePricingConfig(row: Record<string, unknown> | null | unde
             : DEFAULT_PRICING.courierShare;
     const pickupLegFlatFee =
         nonNegative(row.pickup_leg_flat_fee) ?? DEFAULT_PRICING.pickupLegFlatFee;
-    return { baseFee, baseDistanceKm, perKmCharge, minFee, maxFee, courierShare, pickupLegFlatFee };
+    return { perKmCharge, minFee, maxFee, courierShare, pickupLegFlatFee };
 }
 
-/** Distance-based fee: the base fee covers the base distance, then a per-km rate, rounded to the nearest 100. */
+export function roundToNearest50(amount: number): number {
+    return Math.round(amount / 50) * 50;
+}
+
+/** Distance × the vehicle's per-km rate, rounded to the nearest 50, then held within the min/max limits. */
 export function computeDeliveryFee(
     distanceKm: number,
     config: PricingConfig,
     vehicle?: VehiclePricing | null,
 ): number {
     const distance = Math.max(0, Number(distanceKm) || 0);
-    const baseFee = vehicle && vehicle.baseFee > 0 ? vehicle.baseFee : config.baseFee;
-    const perKm = vehicle && vehicle.baseFee > 0 ? vehicle.perKmCharge : config.perKmCharge;
+    const perKm = vehicle && vehicle.perKmCharge > 0 ? vehicle.perKmCharge : config.perKmCharge;
 
-    let fee = baseFee;
-    if (distance > config.baseDistanceKm) {
-        fee = Math.round((baseFee + (distance - config.baseDistanceKm) * perKm) / 100) * 100;
-    }
+    let fee = roundToNearest50(distance * perKm);
     if (fee < config.minFee) fee = config.minFee;
     if (config.maxFee !== null && fee > config.maxFee) fee = config.maxFee;
     return fee;
@@ -88,9 +84,7 @@ export function validateDeliveryConfigUpdate(
     updates: Record<string, unknown>,
 ): { ok: true; values: Record<string, number | boolean | string> } | { ok: false; message: string } {
     const numeric: { key: string; label: string; min: number; max?: number; positiveOnly?: boolean }[] = [
-        { key: 'base_fee', label: 'Base fee', min: 0, positiveOnly: true },
-        { key: 'base_distance_km', label: 'Base distance', min: 0, positiveOnly: true },
-        { key: 'per_km_charge', label: 'Per-km charge', min: 0 },
+        { key: 'per_km_charge', label: 'Per-km charge', min: 0, positiveOnly: true },
         { key: 'min_delivery_fee', label: 'Minimum fee', min: 0 },
         { key: 'max_delivery_fee', label: 'Maximum fee', min: 0 },
         { key: 'free_delivery_threshold', label: 'Free delivery threshold', min: 0 },
