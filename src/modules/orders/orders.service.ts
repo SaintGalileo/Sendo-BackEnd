@@ -170,11 +170,10 @@ export class OrdersService {
 
         let subtotal = 0;
         let merchantSubtotal = 0;
-        const surgePercentage = await utilityService.getProductSurgePercentage();
 
         const orderItemsData = cartItems.map((item: any) => {
             const basePrice = Number(item.product?.price) || 0;
-            const price = computeProductSurgePrice(basePrice, surgePercentage);
+            const price = basePrice;
             const extraCost = (item.extras || []).reduce((sum: number, ext: any) => sum + (ext.price || 0), 0);
             const itemTotal = (price + extraCost) * item.quantity;
             subtotal += itemTotal;
