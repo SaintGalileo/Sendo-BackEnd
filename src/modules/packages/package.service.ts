@@ -226,14 +226,30 @@ export class PackageService {
     }
 
     private async broadcastToCouriers(order: any) {
+        try {
+            SocketService.getInstance().emitToAvailableDrivers('new_package_job', {
+                orderId: order.id,
+                direction: order.direction,
+                pickupAddress: order.pickup_address,
+                dropoffAddress: order.dropoff_address,
+                courierEarning: order.courier_earning,
+            });
+        } catch {
+            // ignore
+        }
+
         const { data: couriers } = await supabase
             .from('couriers')
             .select('user_id, vehicle_type')
             .eq('is_online', true);
 
-        const matching = (couriers || []).filter(
-            (c: any) => !c.vehicle_type || !order.vehicle_type || c.vehicle_type === order.vehicle_type || order.vehicle_type === 'bike',
-        );
+        const orderVeh = String(order.vehicle_type || 'bike').toLowerCase();
+        const matching = (couriers || []).filter((c: any) => {
+            const cVeh = String(c.vehicle_type || '').trim().toLowerCase();
+            if (!cVeh) return true;
+            if (orderVeh === 'car') return cVeh === 'car';
+            return cVeh === 'bike' || cVeh === 'bicycle' || cVeh === 'motorcycle';
+        });
 
         for (const c of matching) {
             this.emitSocket(c.user_id, 'new_package_job', {
@@ -322,9 +338,11 @@ export class PackageService {
     async getAvailablePackages(courierUserId: string) {
         const { data: courier } = await supabase
             .from('couriers')
-            .select('id, vehicle_type')
+            .select('id, vehicle_type, is_online')
             .eq('user_id', courierUserId)
             .maybeSingle();
+
+        if (!courier?.is_online) return [];
 
         const { data, error } = await supabase
             .from('package_orders')
@@ -334,10 +352,13 @@ export class PackageService {
 
         if (error) throw new Error(error.message);
         const rows = data || [];
-        if (courier?.vehicle_type) {
-            return rows.filter((r: any) => !r.vehicle_type || r.vehicle_type === courier.vehicle_type);
-        }
-        return rows;
+        const cVeh = String(courier?.vehicle_type || '').trim().toLowerCase();
+        return rows.filter((r: any) => {
+            const oVeh = String(r.vehicle_type || 'bike').toLowerCase();
+            if (!cVeh) return true;
+            if (oVeh === 'car') return cVeh === 'car';
+            return cVeh === 'bike' || cVeh === 'bicycle' || cVeh === 'motorcycle';
+        });
     }
 
     async getCourierActivePackages(courierUserId: string) {

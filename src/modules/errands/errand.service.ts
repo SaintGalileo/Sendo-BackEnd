@@ -403,14 +403,30 @@ export class ErrandService {
     }
 
     private async broadcastErrandToCouriers(order: any) {
+        try {
+            SocketService.getInstance().emitToAvailableDrivers('new_errand_job', {
+                orderId: order.id,
+                vehicleType: order.vehicle_type,
+                stopsCount: order.stops_count,
+                errandFee: order.errand_fee,
+                courierDeliveryCut: order.courier_delivery_cut,
+            });
+        } catch {
+            // ignore
+        }
+
         const { data: couriers } = await supabase
             .from('couriers')
             .select('user_id, vehicle_type')
             .eq('is_online', true);
 
-        const matching = (couriers || []).filter(
-            (c: any) => !c.vehicle_type || c.vehicle_type === order.vehicle_type,
-        );
+        const orderVeh = String(order.vehicle_type || 'bike').toLowerCase();
+        const matching = (couriers || []).filter((c: any) => {
+            const cVeh = String(c.vehicle_type || '').trim().toLowerCase();
+            if (!cVeh) return true;
+            if (orderVeh === 'car') return cVeh === 'car';
+            return cVeh === 'bike' || cVeh === 'bicycle' || cVeh === 'motorcycle';
+        });
 
         for (const c of matching) {
             this.emitSocket(c.user_id, 'new_errand_job', {
@@ -468,23 +484,26 @@ export class ErrandService {
     async getAvailableErrandsForCourier(courierUserId: string) {
         const { data: courier } = await supabase
             .from('couriers')
-            .select('id, vehicle_type')
+            .select('id, vehicle_type, is_online')
             .eq('user_id', courierUserId)
             .maybeSingle();
 
-        let query = supabase
+        if (!courier?.is_online) return [];
+
+        const { data, error } = await supabase
             .from('errand_orders')
             .select('*, stops:errand_stops(id, stop_index, store_name, store_address, shopping_list, status)')
             .eq('status', 'FEES_PAID')
             .order('created_at', { ascending: false });
 
-        if (courier?.vehicle_type) {
-            query = query.eq('vehicle_type', courier.vehicle_type);
-        }
-
-        const { data, error } = await query;
         if (error) throw new Error(error.message);
-        return data || [];
+        const cVeh = String(courier?.vehicle_type || '').trim().toLowerCase();
+        return (data || []).filter((o: any) => {
+            const oVeh = String(o.vehicle_type || 'bike').toLowerCase();
+            if (!cVeh) return true;
+            if (oVeh === 'car') return cVeh === 'car';
+            return cVeh === 'bike' || cVeh === 'bicycle' || cVeh === 'motorcycle';
+        });
     }
 
     async getCourierActiveErrands(courierUserId: string) {
