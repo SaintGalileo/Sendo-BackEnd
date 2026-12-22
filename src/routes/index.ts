@@ -20,6 +20,7 @@ import adminRoutes from '../modules/admin/admin.routes';
 import utilityRoutes from '../modules/utility/utility.routes';
 import serviceabilityRoutes from '../modules/serviceability/serviceability.routes';
 import errandRoutes from '../modules/errands/errand.routes';
+import packageRoutes from '../modules/packages/package.routes';
 import { eodRouter } from '../modules/eod/eod.routes';
 import { authMiddleware } from '../common/middleware/auth.middleware';
 import { roleMiddleware } from '../common/middleware/role.middleware';
@@ -43,6 +44,7 @@ router.use('/products', productsRoutes);
 router.use('/cart', cartRoutes);
 router.use('/orders', ordersRoutes);
 router.use('/errands', errandRoutes);
+router.use('/packages', packageRoutes);
 router.use('/payments', paymentsRoutes);
 router.use('/coupons', couponsRoutes);
 
